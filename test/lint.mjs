@@ -98,6 +98,51 @@ const STACK = GPTISH + ' Prior models[12] and frameworks[13] improved significan
 const stack = lintText(STACK, { format: 'txt', hedgingLimit: 0 })
 ok('two stacked soft signals escalate to fail', stack.verdict === 'fail' && ids(stack).has('signal_stack'), `${stack.verdict} :: ${JSON.stringify(stack.findings.map(f => f.id))}`)
 
+// ---------------------------------------------------------------- 6b. LaTeX structure (TeXtidote sh:* rules)
+const STRUCT = [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  '\\section{introduction}',
+  '\\subsubsection{Deep Models}',
+  'Prior work\\cite{smith2020} shows gains. We follow \\cite{lee2021} .',
+  '\\begin{figure}',
+  '\\caption{A pipeline without a period}',
+  '\\includegraphics{C:/Users/me/fig.png}',
+  '\\end{figure}',
+  'As shown in Figure 3, accuracy rises.',
+  '由式(1)可得对偶形式。',
+  '\\newpage',
+  '\\end{document}',
+].join('\n')
+const struct = lintText(STRUCT, { format: 'tex' })
+const sids = ids(struct)
+for (const want of ['section_title_case', 'level_skip', 'stacked_heading', 'cite_space_before',
+  'cite_space_after', 'caption_period', 'absolute_path', 'hardcoded_ref', 'hard_pagebreak']) {
+  ok(`structure lint detects ${want}`, sids.has(want), [...sids].join(','))
+}
+ok('structure stats are counted', struct.stats.structureIssues >= 9, JSON.stringify({ issues: struct.stats.structureIssues }))
+ok('hardcoded ref aggregates EN and ZH', struct.findings.some(f => f.id === 'hardcoded_ref' && /英文/.test(f.message) && /中文/.test(f.message)))
+ok('structure findings keep line numbers', struct.findings.filter(f => ['section_title_case', 'level_skip', 'absolute_path'].includes(f.id)).every(f => f.line > 0))
+lossless(struct, 'struct')
+
+const STRUCT_CLEAN = [
+  '\\section{Introduction}',
+  'This paper studies retrieval.',
+  '\\subsection{Related Work}',
+  'Prior work~\\cite{smith2020} reports gains.',
+  '\\begin{figure}',
+  '\\caption{A pipeline that ends with a period.}',
+  '\\includegraphics{fig/pipeline.pdf}',
+  '\\end{figure}',
+  'As shown in Figure~\\ref{fig:pipeline}, accuracy rises.',
+  '\\end{document}',
+].join('\n')
+const structClean = lintText(STRUCT_CLEAN, { format: 'tex' })
+const STRUCT_IDS = ['section_title_case', 'section_title_punct', 'level_skip', 'stacked_heading', 'cite_space_before',
+  'cite_space_after', 'caption_period', 'absolute_path', 'hardcoded_ref', 'hard_pagebreak']
+ok('well-formed structure stays quiet', !STRUCT_IDS.some(id => ids(structClean).has(id)), JSON.stringify(structClean.findings.map(f => f.id)))
+ok('structure checks are tex-only', !ids(lintText(STRUCT, { format: 'md' })).has('section_title_case'))
+
 // ---------------------------------------------------------------- 7. full round-trip on every shape
 for (const r of [messy, clean, math, empty, zh, gptish, stack]) {
   lossless(r, 'lint-result')

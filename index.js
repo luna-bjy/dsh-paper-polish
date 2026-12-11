@@ -3090,7 +3090,7 @@ function captionBodies(text) {
 function lintTool(config, ctx) {
   return {
     name: 'polish_lint',
-    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。',
+    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。另按 TeXtidote 的 sh:* 规则查 LaTeX 结构：章节标题首字母大小写与句末标点、题注是否以句点结尾、\\cite/\\ref 前后间距、Figure 3/表 1 这类硬编码编号（应改 \\ref）、\\includegraphics 绝对路径、\\newpage 硬分页、堆叠标题与层级跳级。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
@@ -3135,7 +3135,7 @@ function lintTool(config, ctx) {
         return text([
           `${badge} — 写作 lint（${v.lang}）· ${v.source ?? ''}`,
           `句 ${st.sentences ?? 0} · 词 ${st.words ?? 0} · FAIL ${f.fail ?? 0} / WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
-          `LaTeX未转义 ${st.latexUnescaped ?? 0} · 全角混拉丁 ${st.fullwidthInLatin ?? 0} · 双空格 ${st.doubleSpace ?? 0} · 引用粘连 ${st.citationGlue ?? 0} · 无数据强断 ${st.hedgeNoData ?? 0} · GPT句式 ${st.gptScore ?? 0}${st.readingGrade !== undefined ? ` · 可读年级 ${st.readingGrade}` : ''}`,
+          `LaTeX未转义 ${st.latexUnescaped ?? 0} · 全角混拉丁 ${st.fullwidthInLatin ?? 0} · 双空格 ${st.doubleSpace ?? 0} · 引用粘连 ${st.citationGlue ?? 0} · 结构 ${st.structureIssues ?? 0} · 无数据强断 ${st.hedgeNoData ?? 0} · GPT句式 ${st.gptScore ?? 0}${st.readingGrade !== undefined ? ` · 可读年级 ${st.readingGrade}` : ''}`,
           ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
           v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
           (v.todos ?? []).length ? `修复清单（FAIL）:\n${v.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '无需强制修复。',

@@ -15,7 +15,7 @@
 | `polish_diff` | 改动 Diff 视图 | 词级增删高亮（`<del>/<ins>`）、unified 文本、左右两栏 HTML、独立公式清单；**公式不参与文字 diff**，可写出自包含对照页 |
 | `polish_humanize` | 让稿子读起来像人写 | 六维人味指标＋0–100 人味分（节奏 CV／句首多样性／证据锚定／词表套话／立场限定／段落同形）＋ GPT 句式第 7 维；逐行「怎么改」处方；`action=deai` 零 token 本地改写，每处改动后重验数字集合·引文键·公式字节·锁定短语，任一变化即回滚该处；GPT 句式分 ≥40 时 `rewrite` 自动切 `degpt` 模式 |
 | `polish_gpt` | 专治英文 GPT「不像人」的**句子构造**（非单词） | `detect`：0–100 GPT 句式分 + 逐句命中 + 密度，识别双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、无灵主语+拔高动词、句长过于均匀；`prescribe`：每类命中给「改法」处方（结构类绝不自动删）；`repair`：零 token 确定性 pass，只做绝不改事实的结构修复（` — `→逗号、同义反复 `each and every`→`each`、整块删句首空转引子），逐处重验数字/公式/引文/锁定短语，动到即回滚 |
-| `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$`，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
+| `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$` 与 equation/align 等公式环境，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、LaTeX 结构（标题首字母大小写与句末标点、题注句点、`\cite` 前后间距、`Figure 3`/`表 1` 硬编码编号应改 `\ref`、`\includegraphics` 绝对路径、`\newpage` 硬分页、堆叠标题与层级跳级）、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
 
 ### 云端层（经 Host `llm` 服务旁路调用，产生 token 花费）
 
@@ -369,6 +369,25 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 刻意不抄 biblint 的「非 ASCII 字符」规则：中文标题与重音姓名是合法的，报了只会训练用户忽略整份报告。判定沿用同一套 `fail > warn > pass`，`todos` 只列 fail。`test/bib.mjs` 50 断言：解析（嵌套花括号、引号值、`@preamble`/`@string`、括号分隔条目）、每类 finding 的 id 与行号、中文标题不误报、2000 条目大输入、limit 截断、JSON 无损。
 
 
+### LaTeX 结构规则接进 lint（v1.16.0，取自 TeXtidote）
+
+上一轮调研里 TeXtidote 的 `sh:*` 规则是最值得抄的一块：它专查“能编译但排版不对”的毛病。这轮按规则号逐条映射进 `polish_lint`：
+
+| TeXtidote | 本插件 id | 查什么 | 级别 |
+|---|---|---|---|
+| `sh:001/002/003` | `section_title_case` / `section_title_punct` | 标题首字母小写、全大写、以 `. , ; :` 结尾 | warn / info |
+| `sh:capperiod` | `caption_period` | `\caption{}` 不以句末标点结尾 | info |
+| `sh:c:001/002` | `cite_space_before` / `cite_space_after` | `work\cite{x}` 缺前置空格；`\cite{x} .` 多后置空格 | info / warn |
+| `sh:hcfig/hctab/hcsec` | `hardcoded_ref` | `Figure 3`、`Table 2`、`Section 4`，以及中文「如图 1」「由式(1)」 | warn（聚合成一条） |
+| `sh:relpath` | `absolute_path` | `\includegraphics{C:/…}` 绝对路径 | warn |
+| `sh:nonp` | `hard_pagebreak` | `\newpage` / `\clearpage` / `\pagebreak` | info（聚合） |
+| `sh:stacked` / `sh:secskip` | `stacked_heading` / `level_skip` | 两标题之间无正文；`\section` 直接跳 `\subsubsection` | warn |
+
+校准用的真实稿是 `pp-verify/thin.tex`（中文、含 equation 环境与「如图 1」「由式(1)」）：新规则只报出 2 处硬编码编号，其余零噪声；一篇结构规范的英文样例（`~\cite`、`Figure~\ref`、题注带句点）判 `pass`、结构项为 0。
+
+校准过程还修掉两个**既有误报**：① `\begin{equation} w_i x_i \end{equation}` 里的下标 `_` 被当成正文未转义（现在公式环境按等长空格屏蔽，偏移不变）；② 中文 GB/T 写法的「提升 3.2 个百分点[3]」被当成引用粘连（`CITE_GLUE` 不再匹配 CJK）。另外「目标函数如下：」这类冒号收尾的引导句不再被判缺句末标点。结构类问题最高只到 warn，不会单独把稿子判成 FAIL。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
@@ -380,7 +399,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 - `node test/p2.mjs` → 54 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损）
 - `node test/p3.mjs` → 66 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**以及每篇任务都必须落盘逐段进度且末段计数等于总段数**）
 - `node test/p4.mjs` → 48 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
-- `node test/lint.mjs` → 51 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损）
+- `node test/lint.mjs` → 66 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 15 条结构规则断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级，且规范英文稿结构项必须为 0、md 格式不触发 tex 结构检查）
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
