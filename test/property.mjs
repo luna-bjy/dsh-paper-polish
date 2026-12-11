@@ -80,7 +80,12 @@ function prop(name, build, check, { runs = RUNS, shrink = null } = {}) {
     }
     if (failed) {
       const smallest = shrink ? shrink(input, shrink) : input
-      results.push(`FAIL ${name} (seed ${SEED}, case ${i})\n  input: ${JSON.stringify(String(smallest).slice(0, 300))}\n  ${detail.slice(0, 300)}`)
+      // A counter-example nobody can read is not a counter-example: printing an object
+      // through String() produced `[object Object]` and hid the failing input entirely.
+      const shown = typeof smallest === 'string'
+        ? JSON.stringify(smallest.slice(0, 300))
+        : JSON.stringify(smallest, (_k, v) => (typeof v === 'string' && v.length > 300 ? `${v.slice(0, 300)}…` : v))?.slice(0, 400)
+      results.push(`FAIL ${name} (seed ${SEED}, case ${i})\n  input: ${shown}\n  ${detail.slice(0, 300)}`)
       return
     }
   }

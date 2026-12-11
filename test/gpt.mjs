@@ -275,6 +275,21 @@ ok('locatePatch reports exact, moved and absent positions', (() => {
     && moved.relocated === true && moved.offset === at
     && absent === null
 })())
+// Negative coordinates must not be read as offsets-from-the-end: the whole text
+// would match and the row would be spliced into the wrong place.
+ok('locatePatch refuses negative, non-integer-string and non-finite offsets', (() => {
+  const src = 'alpha beta gamma robust delta'
+  const needle = 'robust'
+  const neg = locatePatch(src, needle, -needle.length)
+  const far = locatePatch(src, needle, -9999)
+  const nan = locatePatch(src, needle, Number.NaN)
+  const undef = locatePatch(src, needle, undefined)
+  const str = locatePatch(src, needle, String(src.indexOf(needle)))
+  const emptyNeedle = locatePatch(src, '', -5)
+  return neg === null && far === null && nan === null && undef === null
+    && str !== null && str.offset === src.indexOf(needle)
+    && emptyNeedle === null
+})())
 lossless(patched.patches, 'structured patches')
 
 // ------------------------------------------- readability battery
