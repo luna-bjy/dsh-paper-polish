@@ -1,0 +1,376 @@
+# 论文润色闭环 · dsh-paper-polish
+
+让 DSH 上的模型在润色论文时走**可校验闭环**，并在需要时把改写外包给**多个云端模型择优**。核心判断：模型的语言能力通常够用，失分点在“改飞了没人知道”——数字被抹掉、引用错位、专名被同义替换、套话越改越多，然后宣称“已润色”。本插件把这件事变成确定性判定，并把“改写质量”交给多模型竞争 + 本地门禁。
+
+## 工具
+
+### 本地层（不调模型、不联网、不写盘）
+
+| 工具 | 作用 | 关键输出 |
+|---|---|---|
+| `polish_scan` | 诊断稿子 | 超长句、AI 味套话（中英词库 140+ 条）、无数据支撑的程度词、名词化、口语、标点/单位/千分位/小数位漂移、术语多写法、“通过…使…”缺主语、句长单调、句首重复、被动密度；0–100 启发式分 |
+| `polish_check` | 改稿守恒校验 | `pass / warn / fail`；数值、引用标记、专名、主张强度的多重集差分；保留率、改动比例、长度比、分数变化、逐句对齐表；`strict:true` 走段落守卫（公式/假设/阈值） |
+| `polish_vocab` | 学术替换词库 | 口语→书面、名词化→动词、套话→平实表述、连接词组，7 个章节的句式骨架 |
+| `polish_math` | 数学静态检查（只告警） | 变量未定义、同一符号两义、大小写混用、单位族混用（mm vs m、K vs °C）、下标与求和起点不一致、花括号/环境不闭合、`\label`–`\eqref` 断链与重号；全部带行号，绝不自动改公式 |
+| `polish_diff` | 改动 Diff 视图 | 词级增删高亮（`<del>/<ins>`）、unified 文本、左右两栏 HTML、独立公式清单；**公式不参与文字 diff**，可写出自包含对照页 |
+| `polish_humanize` | 让稿子读起来像人写 | 六维人味指标＋0–100 人味分（节奏 CV／句首多样性／证据锚定／词表套话／立场限定／段落同形）＋ GPT 句式第 7 维；逐行「怎么改」处方；`action=deai` 零 token 本地改写，每处改动后重验数字集合·引文键·公式字节·锁定短语，任一变化即回滚该处；GPT 句式分 ≥40 时 `rewrite` 自动切 `degpt` 模式 |
+| `polish_gpt` | 专治英文 GPT「不像人」的**句子构造**（非单词） | `detect`：0–100 GPT 句式分 + 逐句命中 + 密度，识别双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、无灵主语+拔高动词、句长过于均匀；`prescribe`：每类命中给「改法」处方（结构类绝不自动删）；`repair`：零 token 确定性 pass，只做绝不改事实的结构修复（` — `→逗号、同义反复 `each and every`→`each`、整块删句首空转引子），逐处重验数字/公式/引文/锁定短语，动到即回滚 |
+| `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$`，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
+
+### 云端层（经 Host `llm` 服务旁路调用，产生 token 花费）
+
+| 工具 | 作用 | 机制 |
+|---|---|---|
+| `polish_rewrite` | 多路由并行改写并**按实测选优** | 分块 → 每块发给 N 个模型（不同 temperature）→ 每个候选立即 `polish_check` → fail 的带着 checker 报告自动修一轮 → 按「scan 分 − 违规 − 长度异常 + 保留率」排序 → 拼装后再做一次全文守卫；仍 fail 就退回原文并说明原因 |
+| `polish_review` | 交叉评审 / 模拟审稿 | 多模型按固定 rubric（清晰度、论证、证据匹配、术语、量化、语域、可复现、图表）独立打分，本地按（维度+定位）归并出 consensus，单家提出的进 dissent，并附本地扫描分对照 |
+| `polish_models` | 云端能力自检 | 已注册 provider、模型清单与可用性、实际选中的路由、并行/预算策略、累计调用与 token 花费 |
+| `polish_caption` | 图/表题注起草与校验 | `draft` 走云端：`\textbf{短标题}` 起头、what / takeaway / how-to-read、present tense、图 <80 / 表 <60 词、子图 (a)(b)、`\cite/\ref/\label` 与数字单位不动、禁 Markdown 加粗，llm 不可用时降级为提示词 + 自检；`lint` 纯本地确定性校验（Markdown 加粗/列表→fail，过去式/空话/超词数/缺加粗→warn，未定义缩写/表列无单位/孤 (a)/无自指→info），可扫全文 `\caption{}` 块 |
+
+云端只使用 Host 暴露的 `llm` service（`listProviders` / `listModels` / `prepareCall` / `stream`，与 DSH 自带翻译通道同一形态），**不写会话事件、不进对话历史、不改当前会话模型**；模型路由不支持某项控制（reasoning / temperature / maxTokens）时自动降级重试。
+
+### 项目层（术语、文件、整篇）
+
+| 工具 | 作用 | 关键点 |
+|---|---|---|
+| `polish_glossary` | 项目级术语表 | 存 `<workspace>/.dsh-paper-polish/glossary.json`；`learn` 从“中文（English）”括注与高频词抽候选、`extract` 批量扫全文（带频次与首现行，供人工确认入库）、`conflicts` 查一词多译/重名冲突、`add` 落表、`audit` 找违反项；rewrite/pipeline 自动注入为硬约束 |
+| `polish_apply` | 按段改文件 | `plan` 列出 prose/heading/protected 单元；`edit` 提交 `[{index,text}]`，**命令·公式·环境·链接目标不守恒即拒绝**，再叠一层段落守卫（保留率阈值、公式逐字、假设锁定、保护短语），返回逐段 `marks` 增删统计与 `formulas` 计数；只写 `.polished` 副本与报告，**原件永不覆盖**（`write=true` 才落盘） |
+| `polish_pipeline` | 整篇流水线 | 分单元 → 判类型分发路由 → 术语表 + preset 注入 → 逐单元云端改写各自过守卫 → 跨节术语统一 → 产出 `.polished` + `.polish-report.md` + `.polish-panel.html`；术语有冲突时返回 `blocked-conflict` 且不花 token；写完自动存快照并更新段落看板；`remaining` 支持续跑 |
+| `polish_versions` | 快照与逐段审核看板 | `list` 浏览历史快照（时间戳 + 改动报告）、`save` 手动快照、`restore` 回退（默认写恢复副本，`overwrite=true` 先自动快照当前内容再覆盖原件）、`states` 读看板（可按状态筛选）、`set` 批量标注 待审核/已采纳/已驳回/待重写。索引存 `.dsh-paper-polish/versions.json`，正文块存 `.dsh-paper-polish/snapshots/<sha>.txt`（按内容去重，每文件留 40 份） |
+
+## 快照与逐段审核（P1）
+
+润色是反复的过程，所以要能回答两个问题：**“上一版是什么样”** 和 **“哪些段我已经确认过了”**。
+
+- 每次 `polish_apply(write=true)` 或 `polish_pipeline(write=true)` 落地副本时，都会生成一条快照：`id / 时间 / 字节数 / 来源(apply·pipeline·manual·pre-restore) / 改动报告（应用段数、拒绝数、公式数、⚑ 待重写数、守卫结论、段落类型分布）`。
+- 回退默认产出 `文件.restored-<id>.<ext>` 副本，不动原件；显式 `overwrite=true` 时先把当前内容存成 `pre-restore:<id>` 快照再覆盖，所以回退本身也可回退。
+- 段落看板把每一段标记为 `pending / adopted / rejected / rewrite`，`polish_apply` 与 `polish_pipeline` 会按守卫结论自动写入（拒绝段记 rejected，低保留段记 rewrite），也可用 `action=set` 手工批量改。长文跨会话继续时先 `action=states` 看待办，而不是重读全文。
+
+## 检查与报告（P2）
+
+| 工具 | 作用 | 输出 |
+|---|---|---|
+| `polish_rubric` | 数模评分点扫描（cumcm 国赛 / mcm 美赛 / generic） | 14 个评分块逐项 present/partial/缺失 + 命中行与证据句 + **缺项待办清单**：模型假设条数、灵敏度、稳健性、误差分析、优缺点两侧、参考文献条数、公式与图表密度、摘要是否含具体指标 |
+| `polish_refs` | 交叉引用完整性 | 图/表/编号公式断号与虚引、`\ref` 指向不存在的标签、重复标签、无题注图表、`\cite` 键不在文献表、文献列了没被引、编号 `[n]` 断号、Markdown 图片路径不存在（对照工作区文件清单） |
+| `polish_trace` | AI 痕迹评估（不改稿） | 0–100 风险分 + 逐句风险 + 高亮位置：连接词开头、句长过于均匀、模型偏好词（delve/leverage/seamless、具有重要意义、随着…不断发展）、三项排比、重复句首与重复短语、评价无数据 |
+| `polish_translate` | 中英翻译分支 | 复用同一术语表逐段翻译，公式/数值/引用键/标签逐字守恒（不守恒即拒），产出 `paper.en.tex` **新文件**，中文原件不动；附译文术语一致性审计 |
+| `polish_audit` | 汇总审计报告 | 一轮跑完输出：token 消耗与每次均值、缓存命中率与热点条目、术语新增/更新/删除与冲突、数学风险、引用完整性、AI 痕迹、路由分发表与降级事件、守卫 pass/warn/fail/⚑ 与阻断原因 top、待办清单；`write=true` 落成 `.dsh-paper-polish/audit-<时间>.md` |
+| `polish_cache` | 缓存精细化管理 | `stats/list/clear/prune/configure`：命中率、条目与字节、按命名空间分布、逐出与过期计数；重复 prompt 直接命中缓存且不计费 |
+
+模型调用的结果缓存是新增的成本闸门：`callModel` 以 `(provider, model, temperature, maxTokens, system, user)` 指纹缓存，同一请求重发不再花 token（审计报告的“命中缓存 N 次未计费”就是这里来的）；`polish_models` 的 provider 目录也走同一缓存，`重扫模型` 按钮清的是它。
+
+## 分支、队列与规则配置（P3）
+
+| 能力 | 做法 |
+|---|---|
+| 术语分支继承 | `glossary.json` 升级为 `{ entries, branches }`。`branch-create` 从主表分出 `draft/en/final` 等分支；分支里的新增、覆写、剔除都只记在分支作用域（`materialise()` 算出生效表），**主表永不被分支污染**；主表更新后分支标 `stale`，`branch-sync` 只拉主表变化、保留分支自有覆写；要把分支成果并入主表必须显式 `branch-push`（可按 id/form 选择）。`polish_rewrite / polish_pipeline / polish_translate` 都接受 `branch` 参数，注入对应分支的术语约束 |
+| 批量任务队列 | `lib/queue.js` + `polish_queue`：`enqueue` 排入多篇稿件，后台逐篇跑流水线（默认串行，token 可预测），状态 `queued/running/done/failed/cancelled/interrupted` 落 `.dsh-paper-polish/queue.json`；`list` 看进度与每篇的改写数、产物数、调用数，`cancel` 在下一段边界中止，崩溃遗留的 running 会被标为 `interrupted` 而不是假装还在跑，`clear/retry` 管理队列 |
+| 模板结构校验 | `lib/template.js` + `polish_template`：内置国赛 / 美赛 / IMRaD 三套章节骨架，也接受自定义 `sections`。报 `section_missing / section_out_of_order / section_position / section_duplicate / number_duplicate / heading_gap / level_skip / empty_section / unnumbered`，每条带行号与修法；槽位匹配按“最具体者优先、一槽一名”，不会被万能关键词吞掉整份大纲 |
+| 自定义守卫规则 | `lib/guard-rules.js` + `polish_guard`：工作区级 `.dsh-paper-polish/guard-rules.json` 存 **锁定短语**（必须逐字保留）、**禁用词**（出现即拒）与保留率/公式隔离覆盖；与 profile patch 合并（列表取并集、标量以工作区为准）。守卫判定从四道变五道，新增 `forbidden_used`。Plugin 详情页有可视化配置页：chips 逐个删除、输入框回车加入、阈值数字框、公式隔离开关、一键清空 |
+| 缓存精细化管理 | `polish_cache` 的 `stats/list/clear/prune/configure` + 面板「成本、缓存与守卫计数」卡与清理按钮；命中率、逐出、过期、按命名空间分布全部可查，零复用条目可批量清掉 |
+
+## 去 AI 味（`polish_humanize`）
+
+`polish_trace` 回答"哪里像机器写的"，`polish_humanize` 回答"具体该怎么办，以及哪些能在不动事实的前提下立刻改掉"。它把"像人"拆成六个可测信号，全部来自本地统计，不依赖任何检测器：
+
+| 维度 | 真人特征 | 机器特征 | 度量 |
+|---|---|---|---|
+| 节奏 burstiness | 长短句交错 | 句长趋同 | 句长变异系数 CV，目标 0.5–0.9 |
+| 句首多样性 | 主语轮换 | 连续多句同一开头 | distinct openers / 句数 |
+| 证据锚定 | 论断挂数值与文献 | 形容词代替数据 | 含数字或引文的句子占比 |
+| 词表套话 | — | delve／leverage／综上所述／随着…不断发展 | 与 `rules.js` 共用词库的命中数 |
+| 立场校准 | 该限定处限定、该断处断 | 无据强断言，或一句堆三层免责 | 强断言无限定无数／hedge ≥3 |
+| 段落同形 | 段落有长有短 | 每段句数几乎一致 | 段句数标准差 < 0.8 |
+
+三个动作按成本递增：
+
+- **assess** 只出数字与判定；
+- **prescribe** 出按优先级排序的处方，每条带位置、问题、动作、建议写法；
+- **deai** 是零 token 的确定性改写，只做三类绝对安全的机械操作——剥句首框架套话、压缩名词化（`carried out an analysis of` → `analysed`）、按词表替换模型偏好词。
+- **rewrite** 先 deai 打底，再把残留处方交给云端做节奏与空转评价的改写，结果过段落守卫；云端失败或守卫不过就回落本地版本。
+
+两条不可让步的护栏：
+
+1. **每处改动都要可证明安全。** `deai` 逐条应用，应用后立刻重算数字多重集、引文键集合、公式字节指纹与锁定短语；任一变化 → **只回滚这一条**并记入 `skipped`（附原因）。词典里"（写明为哪个后续工作提供什么）"这类说明文字被显式排除在替换词之外，否则会把编辑批注粘进正文——这条真发生过，测试 `a dictionary note must never be pasted into the prose` 就是它的墓志铭。
+2. **删词不等于变人。** 只要还残留引导套话或空转评价，判定最高只能是 `mixed`，即使分数很高：`residual > 0 → verdict ≠ human`。分数能靠删词涨上去，"像人"不能。
+
+审计与看板同源：`polish_audit` 与面板的审计看板都多出「人味与机器腔」一节（人味分、残留、节奏 CV、证据句占比、无据强断言、空转评价举例），并在残留 > 0 时写入待办与告警。全程零模型调用。
+
+## 审计看板（P2-15 的可视化面）
+
+面板新增「审计看板」卡：KPI（调用数 / tokens / 命中缓存 / 改写段 / ⚑ / 待办）、成本与缓存条形（in·out 构成、命中率、容量占用、热点）、守卫堆叠条（pass·warn·fail）与阻断原因计数、按段落类型的路由分派条与降级事件、四项稿件风险（数学未定义比、引用高危、AI 痕迹 0–100、评分点覆盖率）、术语变更 chips、待办 checklist（【必补】着色）。
+
+关键不变量由 `lib/audit.js` 的 `collectAudit(data) → renderAudit(data) → Markdown` 保证：**面板和 `polish_audit` 报告渲染同一份测量对象**，改一个数字两处同时变（`test/p4.mjs` 有专门断言）。看板的「重新测量」走 `POST /paper-polish/api/report`——只跑本地确定性扫描器与计数器，**不调用任何模型**；dashboard 轮询只回放最近一次测量（45 秒缓存），不会拖慢页面。
+
+### 队列驱动的实时刷新
+
+看板不再静止。三段链路串起来：
+
+1. **流水线逐段上报** — `runPipeline` 每写完一段调用 `deps.onProgress({ processed, total, rewritten, flagged })`；回调从不被 await，抛错也只吞不中断润色。
+2. **队列节流落盘** — `runNext` 把它写进 `task.progress`，常规 1 秒最多一次，最后一段（`processed >= total`）**绕过节流强制落盘**，因此done 的行一定带最终进度。写盘走串行 promise 链，且结束前先 `await chain`：进度写入是用自己那份快照整份重写 `queue.json` 的，不排队就会把刚写好的完成状态倒回去。读取侧 `normalise()` 白名单同样放行 `progress`，并把四个计数钳成非负整数、丢掉 `total=0` 的无意义记录（队列文件用户可改，不能当可信输入）。
+3. **面板轮询与 TTL 联动** — 有 running/queued 时 dashboard 用 3 秒 TTL 重测、前端 3 秒轮询；空闲时回到 45 秒缓存 + 20 秒轮询。队列**状态一变**（queued→running→done）立即 force 重测，不等 TTL。前端轮询走独立的静默 `poll()`，不碰 `busy`，否则按钮会闪、规则输入框会在用户打字时被锁住。
+
+面板因此显示「● 队列运行中 · 每 3 秒自动重测」徽标、当前稿件的 `3/9 段 · 改写 2 · ⚑ 1` 进度条，空闲时改显示「回放 N 秒前的测量」。
+
+看板要扫哪篇稿件，优先取最近一次工具读过的文件；**没有就读过文件的新进程，则回落到队列里正在运行（或最近）任务的文件**——队列反过来给看板喂稿件，纯队列会话也不会看到一片空白条。
+
+真机回读（v1.8.1，全新进程、全程未打开任何文件、只调 `polish_queue`）：看板自动锁定 `pp-verify/thin.tex`，公式 7 / 未定义符号 3 / 待办 9 / 痕迹 2，与手工指定 `file` 时逐字一致；运行中采样为 `1/7 → 2/7 → 3/7 → 4/7 → 5/7`，`calls 1→12`、`guards 0/0→6/2` 同步跳动，`live=True`、`nextRefreshMs=3000`；结束后末段进度落盘为 `7/7`，`live=False`、TTL 自动退回 45000ms。
+
+## 段落守卫与差异化路由（P0）
+
+改写结果不是“看起来好”就采纳，而是过五道判定（`lib/guard.js`）：
+
+| 判定 | 触发 | 后果 |
+|---|---|---|
+| `formula_drift` | 任何 `$…$` / `$$…$$` / `\[…\]` / `equation·align·gather` 环境 / Typst `$ … $` 的字节发生变化 | 该段直接拒绝，不写入 |
+| `assumption_touched` | “模型假设”章节、“假设1：”“不失一般性”“we assume”一类句子的字面被改动 | 该段拒绝 |
+| `locked_phrase_lost` | `guard.protectedPhrases` 或工作区规则里配置的短语消失 | 该段拒绝 |
+| `forbidden_used` | 输出出现工作区规则里的禁用词（`polish_guard` 配置） | 该段拒绝 |
+| `low_retention` | 原文内容保留比例低于 `guard.minRetention`（默认 55%） | 标记 ⚑ 待重写并自动重试一轮，不自动采纳 |
+
+只删套话的精简会被**自动豁免**（`cliche_deletion`）：删除内容 60% 以上命中套话词库时视为正常去 AI 味，不算丢内容。
+
+公式隔离是双保险的：`splitUnits` 把整段公式标成 protected（不进可改清单），`maskInline` 把段内公式替换为占位符（模型只看文字），回填时 `restore` 校验占位符齐备，再由守卫逐字比对公式本体。
+
+差异化路由（`lib/router.js`）按规则把段落分成 `description / derivation / abstract_conclusion / error_analysis` 四类（公式密度、推导连接词、摘要结论词、误差灵敏度词、章节标题、位置），再按 patch 里 `routing.<kind>` 的预设模型分发；未配置则沿用 `cloud.models` 或自动择路。分发决策写入进程内日志，Plugin 详情页面板与 `polish_models` 都能看到；预设路由当前不可用时自动降级并记录降级日志。
+
+支持格式：`.tex/.ltx`、`.typ`、`.md`、`.txt`（含无空行的紧凑排版；表格行、`$$` 块、代码围栏、注释行、`\section` 标题自动识别为不可改单元）。
+
+### 状态面板
+
+插件自带 Client 半：在 **Plugins → dsh-paper-polish** 详情页渲染配置面板，显示 preset 与阈值、provider/模型可用表、fan-out 选中的路由、并行与预算策略、本实例累计调用与 token 花费、最近任务流水（rewrite/review/pipeline/glossary/apply/math/diff），以及两张新卡：
+
+- **段落守卫**：内容保留下限、公式隔离开关、低阈值重试开关、锁定短语清单。
+- **差异化路由**：四类段落的预设路由与来源、本实例最近分发记录（哪类段落走了哪条路由、各多少次）、降级日志（从哪条路由切到哪条、原因、时间）。
+
+按钮可刷新或重扫模型。数据来自本插件注册的只读路由 `/paper-polish/api/dashboard`（同源、仅状态、不含稿件内容）。
+
+## 期刊 preset
+
+`preset` 同时调整阈值并向每个云端提示注入该刊风格规范：
+
+| preset | 句长阈值（英/中） | 改动上限 | 规范要点 |
+|---|---|---|---|
+| `general` | 35 / 62 | 65% | 通用学术，主动语态优先 |
+| `nature` | 28 / 55 | 60% | We show… 短句、缩写先定义、无检验不写 significant |
+| `ieee` | 32 / 58 | 60% | 美式拼写、Fig. 1 / Table I、主张留限定 |
+| `elsevier` | 34 / 60 | 65% | 摘要不用列表、结果过去时、讨论分离推测 |
+| `cncore` | 34 / 58 | 65% | 全角标点、术语给英文对照、禁“随着…不断发展”类套话 |
+| `thesis` | 38 / 66 | 70% | 章节编号与符号表一致、动词化“进行+名词” |
+
+工具调用可临时用 `preset` 参数覆盖，patch 里显式写过的阈值优先于 preset。
+
+## 常驻提示与技能
+
+- `paper-polish:loop`（约 180 词，常驻）：强制「先 scan → 每批 ≤3 句 → 必须 check → fail 回滚」，并说明何时该改用云端 `polish_rewrite` / `polish_review`，以及用后必须转述路由与花费。
+- 技能 `paper-polish`：铁律、闭环、改动优先级、分章节要点、中英细则、**云端编排章节**（选模、成本、失败降级、候选解释、交付要求）、自检清单。按需加载。
+
+## 用法
+
+- 「润色这段摘要，别动数据」→ scan + 手工改 + check
+- 「这节给我三个更好的版本，选最稳的」→ `polish_rewrite`（加 `panel:true` 出决策页）
+- 「按 Nature 风格改写方法段」→ `polish_rewrite(mode=academic, preset=nature)`
+- 「整篇 paper.tex 走一遍，别动公式和图表」→ `polish_pipeline(file=paper.tex, write=true)`
+- 「把改好的写回文件」→ `polish_apply(action=plan)` 拿段号 → `action=edit, write=true`
+- 「全文术语统一成 accuracy，不要准确度」→ `polish_glossary(action=add)` + `polish_glossary(action=audit)`
+- 「投稿前体检，说说还差什么」→ `polish_review`
+- 「符号、单位、公式引用有没有问题」→ `polish_math(file=paper.tex)`，只出清单不改公式
+- 「这次到底动了哪些字，公式有没有被改」→ `polish_diff(file=paper.tex)` 或 `polish_diff(before=…, after=…, htmlFile=review.html)`
+- 「推导段走推理强的模型，摘要走文笔好的」→ patch 里写 `routing.derivation` / `routing.abstract_conclusion`，再正常调 `polish_rewrite` / `polish_pipeline`
+- 「这段改得太狠了」→ `polish_check(before, after, strict=true)` 看 ⚑ 标记与阻断项，或看面板的待重写计数
+- 「云端能用哪些模型？这次花了多少 token？」→ `polish_models`，或看 Plugins 详情页面板
+- 「离国赛评分点还差什么」→ `polish_rubric(file=paper.tex, template=cumcm)`，直接给缺项待办
+- 「图表和文献引用有没有断号虚引」→ `polish_refs(file=paper.tex)`
+- 「看看哪里像 AI 写的，标出来」→ `polish_trace(file=paper.tex)`，只给风险和位置，不自动改
+- 「出一版英文投稿稿，术语跟中文一致」→ `polish_translate(file=paper.tex, target=en, write=true)` → `paper.en.tex`
+- 「这轮结束给我一份总结报告」→ `polish_audit(file=paper.tex, write=true)`（token/缓存/术语/数学/路由五维 + 待办）
+- 「缓存里都有什么，清掉不值的」→ `polish_cache(action=list)` / `polish_cache(action=prune)`
+- 「把 YOLOv8 锁死别改，『赋能』『无缝』这类词不许出现」→ `polish_guard(action=add, phrases=["YOLOv8"], forbidden=["赋能"])`，之后所有判定自动生效（也能在 Plugins 页可视化编辑）
+- 「章节顺序和编号跟国赛模板对得上吗」→ `polish_template(file=paper.tex, template=cumcm)`
+- 「英文稿单独维护一套叫法，别污染主表」→ `polish_glossary(action=branch-create, name=en)` → `action=add, branch=en` → 主表变了再 `action=branch-sync`，确认后才 `action=branch-push`
+- 「这 20 篇一起润，我随时看进度」→ `polish_queue(action=enqueue, files=[…])`，之后 `action=list` / `action=cancel`
+
+## 配置
+
+编辑 profile 的 `cordis.patch.yml` 中 `paper-polish` 行（用户层覆盖，升级不丢）：
+
+```yaml
+- insert:
+    - id: paper-polish
+      name: 'dsh-paper-polish'
+      config:
+        preset: general
+        maxSentenceWords: 35
+        maxSentenceChars: 62
+        maxChangeRatio: 0.65
+        issueLimit: 40
+        tableRows: 24
+        pipelineMaxUnits: 40           # 每次 polish_pipeline 处理的正文段数
+        panelFile: '.dsh-paper-polish/panel.html'
+        guidance: true
+        skill: true
+        guard:
+          minRetention: 0.55       # 段落内容保留下限，低于则标记待重写并重试
+          formulaIsolation: true   # 公式块不送模型，改动即拒
+          retry: true              # 被拒段落自动重试一轮
+          protectedPhrases: []     # 自定义锁定短语（专业词、机构名、模型代号）
+        routing:                   # 差异化路由：段落类型 → 预设模型
+          description: []          # 普通描述
+          derivation: []           # 推导证明
+          abstract_conclusion: []  # 摘要/结论
+          error_analysis: []       # 误差分析
+        cloud:
+          models: []               # 显式 "provider/model"，留空则自动选
+          variants: 2              # 每块并行路由数 1–4
+          concurrency: 3
+          timeoutMs: 90000
+          maxCalls: 12             # 单次任务调用硬上限（成本护栏）
+          maxInputChars: 16000
+          chunkChars: 2600
+          maxTokens: 2000
+          temperature: [0.25, 0.6]
+```
+
+改完重启 DSH 生效；只改插件目录源码时需 `remove_bundle` → `install_bundle` 才会加载新的模块代际。
+
+## 真机验收（v1.7.1）
+
+装进 DSH 运行代际后，用一篇真实 LaTeX 稿件跑全链路，暴露并修掉了七个单元测试没盖住的问题：
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `polish_math` 报「公式 0」，符号表里出现 `c d o u` | 公式正则的 `\begin{X}…\end{X}` 分支匹配到 `\begin{document}`，整份文件被一次命中吞掉，其内部所有公式再也不会被扫到 | 环境分支改为**显式数学环境白名单**（由 `FORMULA_ENVS` 生成），非数学环境不再参与匹配；补回归用例锁死 |
+| `polish_scan(file=…)` 返回 0 句、满分 | 工具只读 `text` 参数，`file` 被静默忽略 | 走统一 `loadSource`，并对 tex/typ 先剥离标记再统计（可用 `stripLatex:false` 关闭），输出里回显 `source/format/stripped` |
+| 未定义符号永远抓不到 `y` | `SELF_DEFINED` 把 x/y/z/m/n 全豁免，且把公式内的赋值式 `y = \sum…` 当成「定义句」 | 自明集收窄到 `e/i/j`；`collectDefinitions` 跳过块级公式内部的命中 |
+| 候选什么都没改却报 adopted，`retention=1 change=0` | 评分只奖励「守恒通过」，原样回填的候选天然满分 | 无实质改动（changeRatio < 0.02）扣 70 分并标 `unchanged`；块级 `adopted` 必须真的有改动，全员回声时明确上报「本轮未改写」并给处置建议 |
+| 纯公式段落把公式发给模型，导致整次调用失败 | 分块只看长度，没判断「这块还有没有散文」 | 剥离公式后有效字符 < 12 的块直接原样保留（`verbatim` 计数），不占用调用预算 |
+| 云端全失败时只有一句「所有云端候选都失败了」 | 失败原因留在 `failures` 里没进错误文本，而 Host 只展示错误文本 | 错误文本内联每路由原因与调用次数，并附处置提示 |
+| `polish_audit` 直接抛 `lineOfIndex is not defined` | 给 `equation_gap` 补行号时引用了 `refs.js` 里不存在的函数，且把行号又二次转换 | 改用该文件内的字符索引由 `push` 统一转行；新增断言覆盖这条路径 |
+
+一次真实云端跑的证据（`deepseek-official` 返回空补全）：
+
+```
+✗ deepseek-official/deepseek-v4-pro block 1: cloud call failed (empty) — empty completion
+block 1: adopted sdhj-vision/glm-5.4          ← 自动降级，流水线未断
+公式隔离：公式 1 块 / 2 处已按字节保留，未送入模型改写
+guard: pass retention=0.67 · numbers 4 · entities 3
+```
+输出里 `\begin{equation}y = \sum_{i=1}^{n} w_i x_i + b\end{equation}`、`RMSE`、`0.12`、`88.2%`、`91.4%` 全部逐字保留，「综上所述 / 具有良好应用前景 / 奠定坚实基础」被删掉；`polish_diff` 显示 `+4/-4 词 · 相似度 0.869 · 公式 3 处不变`，公式区域以 `[公式·未改动 …]` 形式参与对齐但不参与增删判定。
+
+## 已知边界
+
+- 评分与命中是**启发式**：用于同一稿件改写前后比较，不代表学术质量；逻辑、创新点、实验设计仍需领域判断。
+- `polish_check` 只保证“改稿没偏离原文”，不保证“原文本身正确”；不检索文献、不校验引文真伪。
+- 云端质量取决于所选路由：路由缺失、配额耗尽或无凭据时返回 `unavailable / failed / over-budget`，此时应回退本地闭环，而不是反复重试。
+- 保守阈值会误报：领域确需被动语态或“我们”时，`advisories` 可忽略，`violations` 才必须处理。
+- 公式、代码、URL 被屏蔽后分析，公式内部符号错误不在范围（但公式本体在 before/after 中单独守恒比对）。
+- `polish_apply` / `polish_pipeline` 面向文本类稿件（tex/typ/md/txt）。`.docx` 不做二进制改写：需要时走 WPS 链路（本机已有 `wps-word` 技能）逐段替换，或让本插件产出逐段清单交人工合并。
+- 状态面板需要页面加载 Client 半；关闭或卸载插件后面板随之移除。
+
+### 审计看板（v1.8.0）
+
+`POST /paper-polish/api/report {"force":true,"file":"pp-verify/thin.tex"}` 返回与 `polish_audit` 完全同源的测量对象；`GET /paper-polish/api/dashboard` 的 `report` 回放同一次测量（`generatedAt` 逐字相同，45 秒内不重复扫描）。真实稿件回读：公式 7、未定义符号 3（`Z`/`n`/`C` 带原文与行号）、引用高危 0、AI 痕迹 2/100、评分点 50/100、待办 9 条；生效规则读回合并值 `minRetention=0.55`（而非工作区文件的空覆盖值）、公式隔离开、锁定 `RMSE,YOLOv8`、禁用 `赋能,无缝衔接`。新进程尚未跑过任何工具时，端点返回「本实例还没有工作区」而不是空白板，面板的稿件输入框留空则回落到最近一次工具读过的文件。
+
+### 去 AI 味（v1.9.0）
+
+对 `pp-verify/thin.tex` 的真实回读（零 token 路径）：人味 **72/100 mixed**（节奏 CV 0.77＝人，句首 3 处撞车，证据句 34%，词表痕迹 3，空转评价 2），9 条处方逐行给到位置与改法；`action=deai` 改 2 处、跳过 0 处 → **93/100**，AI 味 2 → 0。
+
+`action=rewrite` 的云端腿（`deepseek-official/deepseek-v4-pro → sdhj/glm-5.4`，守卫 `warn` 保留率 96%）把首句拆成人写的短长交错：
+
+```
+目标检测已广泛用于工业质检。然而缺陷检测精度仍显不足。为此，本文提出一种改进模型。
+```
+
+外部逐字节复核（PowerShell，不信工具自报）：数字多重集、`equation` 块字节、`\label` 集合、`[3]` 引文与「式(1)/式(3)」、`\begin/\end` 配对全部一致；原件 `thin.tex` 未被写入，产物落在 `thin.humanized.tex`。**结论段那句「具有良好的应用前景……奠定了坚实的基础」模型没敢动，所以判定停在 mixed** —— 它需要作者填真实前景，不是换个说法。
+
+过程中抓到一个会毁稿的偏移 bug 并已修复：Pass A 曾拿 `maskProtected` 之后的偏移去切未掩码的原文，掩码改变了长度，第一个公式之后的所有偏移集体漂移，把 `\section{结论}` 啃成了 `\section{结论本文方法…础。`。现改为**每条改动都在最新的掩码快照里按内容定位、再 unmask 回落**，并加了一道纵深防御：改写前后的 LaTeX 命令集合必须一致。回归断言 `a command after a formula must survive the offset shift` 钉住这个场景。
+
+同批修掉的还有两个真实缺陷：锁定短语检查原本要求「原文里根本没有的词也必须存在」，导致任何改写都被误判回滚（`skipped=5` 全红）；词典替换词未过滤说明性文字，会把「（写明为哪个后续工作提供什么）」直接粘进正文。
+
+### GPT 句式深度去味 + 英文处理（v1.10.0）
+
+新增正交于「词汇」的**句子构造层** `lib/gpt.js` 与工具 `polish_gpt`。GPT 论文被识破靠的是句式而非单词，所以这一层专打构造：`in today's fast-paced world` 引子、`it is important to note that`、双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、`This study demonstrates` 无灵主语、营销形容词串、句长过于均匀——共 20 类（含 `不仅…而且`、`无论…都`、`从…到…` 三类中文 GPT 句法）。
+
+对一段典型 GPT 英文的真实回读（零 token）：`polish_gpt(detect)` 句式分 **77/high**、密度 4.25/句、em-dash 2、命中 12 类（adjective_pile×4、neg_contrast×2、emdash×2、unlock/testament/realm/tricolon/by_gerund…）。`polish_gpt(prescribe)` 给 12 类处方、其中 **4 处零 token 可自动改**。`polish_gpt(repair)` 改 5 处、跳过 0 处、分 77→**72**——分数只小降是**故意的**：repair 只吃免费的结构修复（破折号→逗号、`each and every`→`each`、句首引子删到不动点），而真正的三项排比、否定对比、分词尾句需要作者或 `polish_rewrite(mode=degpt)` 改写，绝不为刷分而误删主张。
+
+`polish_humanize` 同步并入第 7 维 GPT：同一段 assess 人味 **41/machine**、`structural=true`；deai 41→44 仍判 machine。这钉住了核心原则——**人味分能靠删词涨上去，「像人」不能**：只要句子还是 GPT 模板搭的，判定就卡在 mixed/machine，逼用户去动结构而不是换同义词。`rewrite` 在 GPT 句式分 ≥40 时自动切 `degpt` 云端模式（system 注入句式规避清单）。
+
+英文处理一并加强：`humanize.EMPTY_TELLS` 补 10 条英文空转评价（`results demonstrate the effectiveness of`、`holds great promise for`、`provides valuable insights into`、`marks a milestone`、`achieves state-of-the-art performance`…），此前该表几乎全是中文；`deai` 新增词形守卫，绝不把 `leveraging→use` 粘成「by use deep」（-ing/-ed 命中而替换词是原形即跳过，交处方）。
+
+外部逐字节复核（PowerShell，不信工具自报）：`repair` 与 `deai` 前后数字多重集、`equation` 块字节、`\label` 集合、`[n]` 引文、`\begin/\end` 配对全部一致；返回体 JSON 无损；`polish_gpt` 三动作 `execute+render` 全跑通并纳入 smoke 的工具清单。
+
+### 学术 GPT 腔（v1.11.0，用一篇真实 model-written MCM 论文校准）
+
+拿用户的一篇全 GPT 论文当标尺，发现旧 detector 严重漏检：它对纯营销腔 detector 打 **0/100**。原因——一篇**写得好的 GPT 学术稿**不会说 delve/leverage/unlock the potential，它精确、克制、句长参差（CV 0.88 反而像人），它的指纹在另一套**学术构造**里。于是 `lib/gpt.js` 加了 `family:'academic'` 一族（共 8 类）：
+
+| tell | 真实样例 | 全篇频率（每 100 句） |
+|---|---|---|
+| 尾部「…, not Y」 | “290 individuals, **not 290 events**”、“prior dependent, **not identified bounds**” | 1.24 |
+| `rather than / instead of` | “estimated **rather than** assumed”、“sensitivity **rather than** prediction” | 2.48 |
+| 分号连写子句 | “identified**;** absolute vote counts … cannot” | 2.94 |
+| `is not X; it is Y` 对举 | “**is not** measurement of individual support**; it is** the prior asserting near-equality” | 低频但极诊断 |
+| `and never X / never present` | “we report the conditional distribution **and never** a vote count” | 0.23 |
+| 链式比较 A above B above C | “percentage **above** half-power **above** rank” | — |
+| First/Second/Third 清单腔、`by construction` 自证 | “**by construction**… 100%” | — |
+
+评分重做：**营销按每句密度**（短文快速饱和），**学术按每百句率**（长文不稀释）+ **共现签名**（尾部 not + rather-than + 一条对举/and-never 同时出现 = 机器节拍，`families.academic.cluster`）+ **开篇/摘要单独分**（GPT 语气最集中在首页，整篇平均会被方法/结果段稀释）。返回体新增 `families:{marketing,academic}` 与 `openingScore`，`polish_gpt detect` 渲染分别报两族命中与摘要分。
+
+真实论文回读：整篇 **35/elevated**（100 命中 / 12 构造 / 学术簇触发）、摘要页 **46/elevated**；**等义的人类改写仍 6/clean** —— 阈值只盯机器节拍，不误伤正常学术对冲。学术 tell **一律只 prescribe、不自动删**（删了丢主张），改交给 `polish_rewrite(mode=degpt)`，其云端指令已并入这套学术构造清单。回归测试 `test/gpt.mjs` 用真实论文原句固化为断言（51 条），smoke 端到端 families 字段。
+
+### 接入开源权威资料（v1.12.0）
+
+去 GitHub 取现成的高质量资料系统补强，不闭门造车：
+
+- **第三族 `chat`（聊天残留 / 元话语）**：移植 [Wikipedia「Signs of AI writing」(WikiProject AI Cleanup)](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) 与 [blader/humanizer（14.5k★，arXiv:2606.04177 覆盖 30 个 LLM 的语言学研究背书）](https://github.com/blader/humanizer) 的模式库，落地为 12 条高精度 tell：聊天残留（`I hope this helps`/`Let's dive in`）、固定套话外壳（`it is important to note`/`when it comes to`/`in today's world`）、铺垫式开场、跟假想敌争辩（`I'm not saying`/`some might say`）、装深刻空话、`X 是 Y 的镜子`警句、含糊关联（`associated with`/`linked to`）、借来的权威（`experts argue`）、**知识边界免责声明**（`as of my last training`/`it appears that`）、写文档本身而非主题（`the table below compares`）、戏剧化短句收尾、回避 is/has（`serves as`/`boasts`）。命中聊天残留或免责声明 → `families.chat.smoking=true`。
+- **跨族共现 synergy**：Wikipedia 的核心判据是「look for clusters，单个标记不算数」。`detect` 按 marketing/academic/chat 三族分别计分，≥2 族活跃时叠加，返回 `families` + `clusterAny` + `openingScore`。
+- **可读性电池**：照 [textstat/quanteda](https://github.com/textstat/textstat) 标准公式，`polish_scan` 输出 Flesch 阅读流畅度、Flesch–Kincaid 年级、Gunning Fog、SMOG、ARI，`grade≥18` 触发 medium 告警——密集长句是独立于 AI 味的可读性硬伤。
+
+真机验收：纯聊天腔 LLM 稿 `detect` = **75/high + smoking**；用户那篇严肃 GPT 论文 = 35/elevated（学术 82 / 营销 18 / 开篇 48 / 写文档交代 ×2）；人类改写对照 = 6/clean，三族均不误报。`test/gpt.mjs` 62 断言（含 chat 族 + 可读性），全量 353 断言绿。
+
+> 出处：Wikipedia WikiProject AI Cleanup「Signs of AI writing」；blader/humanizer、softaworks/agent-toolkit/humanizer、humzakt/ai-writing-markers；El Attar et al., arXiv:2606.04177；textstat / quanteda 可读性公式。
+
+### 用社区实战 prompt 打磨英文润色（v1.13.0）
+
+`polish_rewrite` 的云端提示过去只有通用校订指令。这次把 [awesome-ai-research-writing](https://github.com/reason-machines/trending-skills)（MSRA / 字节 Seed / 上海 AI Lab / 北大 / 中科大 / 上交研究者的 battle-tested prompt 库）与 [scipilot-writing-skill](https://github.com/Haojae/scipilot-writing-skill) 的 IRON RULES 蒸馏成一份英文风格契约 `EN_STYLE_CONTRACT`，输出为英文时自动注入 `rewritePrompt` 的 system（中文输出不注入，靠 `mostlyLatin` 判定；refine 修复轮也带）：
+
+- 角色：母语英语、并为 NeurIPS/ICML/ICLR 审稿的领域作者
+- 常见词优先（use 不用 utilise；未被证明不用 demonstrate）
+- 方法与结果用现在时；过去时只留给已完成的实验
+- 禁 em-dash（改从句/同位语/括号/另起句）、禁 `\item` 列表堆砌（还原成连贯散文）
+- 杀套话（Moreover / Furthermore / It is worth noting that / In summary）与空心程度词（significant / crucial / novel / robust 需数值支撑）
+- hedging/boosting 必须锚定证据，不许 overclaim（scipilot IRON RULE 6）
+- 关键信息前置、一句一主张、句长错落
+- LaTeX-safe：转义 % _ & #，`\cite/\ref/\label` 键与公式字节不动，输出 LaTeX 不输出 Markdown
+
+同时 `academic / native / concise / translate` 四个 mode 指令按上述细化；skill §4 增补「社区实战 prompt 提炼」清单（含 scipilot 的 Part1 改后 / Part2 回译 / Part3 changelog 三段式，对应本插件 `polish_diff` + `polish_translate` + `.polish-report`）。回归：`test/selftest.mjs` 断言英文输出注入 `English-manuscript style rules`、中文不注入、拉丁文本自动判定；全量 353 断言绿。
+
+### 两个新工具：交付前写作门 + 图表题注（v1.14.0，并行子智能体实现）
+
+按 scipilot 的 `writing_lint.py`「机械自检闭环」与 awesome-ai-research-writing 的 Prompt #10/#11「图/表题注」，用两个并行子智能体各建一个自包含模块（只新建文件、不碰 index.js，由 lead 单点接线，规避并发覆盖）：
+
+- **`polish_lint`**（[lib/lint.js](lib/lint.js)）：纯本地零 token 的确定性写作门，输出 `verdict = pass·warn·fail` + `findings[]` + `todos[]`。检查 9 类：LaTeX 裸 `% _ & #`（先 `maskProtected` 屏蔽 `$...$`，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点/缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、无数字支撑的强断词（significant/improve/outperform…）、复用 `gptSignature` 的句式门、可读性年级。判定守"信号≠证据、看共现"——GPT 分或 hedge 单独最多 warn，≥2 软信号叠加或有机械硬伤才 fail，绝不误伤人类稿。
+- **`polish_caption`**（[lib/caption.js](lib/caption.js)）：`draft` 走云端生成 LaTeX 题注（`\textbf{短标题}` 起头、what/takeaway/how-to-read、present tense、图 <80 / 表 <60 词、子图 (a)(b)、`\cite/\ref/\label` 与数字单位不动、禁 Markdown 加粗），`lint` 是确定性校验（Markdown 加粗/列表→fail，过去式/空话/超词数/缺加粗→warn，未定义缩写/表列无单位/孤 (a)/无自指→info）。`lint` 还会扫文件里全部 `\caption{}` 块。llm 不可用时 draft 降级只回提示词 + 自检。
+
+接线后：`test/lint.mjs` 51 断言、`test/caption.mjs` 60 断言，smoke 工具清单升到 **25 工具**，全量 **464 断言绿**。
+
+`polish_lint` 已**接入两处自动化闭环**，不再只是手动工具：① `polish_pipeline(write=true)` 跑完自动对成稿过一道 lint 门（返回 `lint` 字段 + render 末行显示 verdict/FAIL/WARN/待修）；② `polish_audit` 报告新增「交付前写作门」段（verdict + 五类计数 + fail todos 并入 warnings/待办，header 行与 stats 暴露 `lintVerdict`/`lintFail`）。`test/lint.mjs` 含 6 条 lint→audit 集成断言（共 51 绿）。
+
+
+## 开发验证
+
+- `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
+- `node test/smoke.mjs` → 22 passed（挂载 **25 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
+- `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
+- `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
+- `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
+- `node test/p0.mjs` → 59 passed（P0+P1 验收：公式块隔离（含整文档环境不得吞掉内部公式）、段落守卫阈值/重试/假设锁定/套话豁免、数学静态检查只告警、差异化路由分类与预设表、diff 的公式隔离与三种渲染）
+- `node test/p2.mjs` → 54 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损）
+- `node test/p3.mjs` → 66 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**以及每篇任务都必须落盘逐段进度且末段计数等于总段数**）
+- `node test/p4.mjs` → 48 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
+- `node test/lint.mjs` → 51 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损）
+- `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
+- `node test/demo.mjs` 打印本地与云端真实渲染样例
+- 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
+- 落盘通道：插件用 Node `fs`（原子 tmp+rename）写自己的工作区子目录 `.dsh-paper-polish/`，不覆盖任何既有文件。Host 的 `ctx.fs` 是带审批的工具通道，插件直接用它写盘会被沙箱按 `workspace-write` 拒绝，因此不采用
+- 真实云端调用需在有凭据的实例里由会话触发 `polish_models` 确认；逻辑由假 `llm` 服务测试覆盖，路由连通性以 `polish_models` / 面板为准
+
+MIT

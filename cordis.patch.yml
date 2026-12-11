@@ -1,0 +1,36 @@
+# Bundle patch layer: one Host row loads index.js.
+# Tunables live here so the user's patch layer survives plugin upgrades.
+- insert:
+    - id: paper-polish
+      name: 'dsh-paper-polish'
+      config:
+        preset: general            # general/nature/ieee/elsevier/cncore/thesis
+        maxSentenceWords: 35
+        maxSentenceChars: 62
+        maxChangeRatio: 0.65
+        issueLimit: 40
+        tableRows: 24
+        pipelineMaxUnits: 40          # prose units per polish_pipeline call
+        panelFile: '.dsh-paper-polish/panel.html'
+        guidance: true
+        skill: true
+        guard:
+          minRetention: 0.55       # 段落内容保留下限，低于则标记待重写并重试
+          formulaIsolation: true   # 公式块不送模型，改动即拒（formula_drift）
+          retry: true              # 被拒段落自动带守卫报告重试一轮
+          protectedPhrases: []     # 自定义锁定短语/专业词，逐字保留
+        routing:                   # 差异化路由：段落类型 → 预设模型（"provider/model"）
+          description: []          # 普通描述
+          derivation: []           # 推导证明
+          abstract_conclusion: []  # 摘要/结论
+          error_analysis: []       # 误差分析
+        cloud:
+          models: []               # explicit "provider/model" routes; empty = auto-select
+          variants: 2              # routes fanned out per block (1-4)
+          concurrency: 3
+          timeoutMs: 90000
+          maxCalls: 12             # hard cap per rewrite/review request
+          maxInputChars: 16000
+          chunkChars: 2600
+          maxTokens: 2000
+          temperature: [0.25, 0.6]

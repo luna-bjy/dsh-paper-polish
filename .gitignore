@@ -1,0 +1,4 @@
+node_modules/
+.dsh-paper-polish/
+*.log
+.DS_Store

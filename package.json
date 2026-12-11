@@ -1,0 +1,48 @@
+{
+  "name": "dsh-paper-polish",
+  "version": "1.14.0",
+  "description": "论文润色闭环（25 工具）：确定性诊断与守恒校验（scan/check/vocab/math/diff/refs/rubric/template/trace/gpt）+ 交付前机械写作门 polish_lint（LaTeX转义/全角混拉丁/多余空格/引用格式/无数据强断词/GPT句式/AI味，PASS·WARN·FAIL + todos）+ 图表题注 polish_caption（draft 走云端、lint 确定性：\\textbf短标题/present tense/<80·<60词/禁Markdown加粗/子图(a)(b)/未定义缩写）+ 段落守卫（保留率阈值、公式与模型假设锁定、工作区自定义规则与禁用词）+ GPT 句式深度去味（三族：营销腔/学术腔/聊天残留，共现签名+smoking+开篇摘要分）+ 英文文献细则（rewrite 注入社区实战 prompt 契约：现在时、禁em-dash、常见词优先、杀套话/空心程度词、LaTeX转义、hedging锚定证据；源自 awesome-ai-research-writing + scipilot-writing-skill）+ US 年级制可读性电池（Flesch/FK/Fog/SMOG/ARI）+ 按段落类型的差异化路由与降级 + 云端多模型编排（rewrite 含 degpt 模式/review/models）+ 术语表与冲突检测、分支继承、快照回退与逐段审核看板、中英翻译分支、批量任务队列、缓存统计，以及报告与面板共用同一份测量的审计看板，附 Plugin 页配置面板。",
+  "icon": "icon.svg",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh",
+    "plugin",
+    "academic-writing",
+    "paper-polish",
+    "proofreading",
+    "llm-ensemble"
+  ]
+}

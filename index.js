@@ -1,0 +1,3384 @@
+/**
+ * dsh-paper-polish — paper-polishing capability for the DeepSeek Harness.
+ *
+ * Local deterministic lane (no model, no network):
+ *  - `polish_scan`   diagnostics plus a comparable heuristic score;
+ *  - `polish_check`  before/after guard proving facts survived;
+ *  - `polish_vocab`  substitution dictionary and section skeletons.
+ * Cloud lane (side-channel calls through the Host `llm` service):
+ *  - `polish_models`  which routes exist, which are usable, what is selected;
+ *  - `polish_rewrite` fan-out rewrite, guard-gated, refined once on failure,
+ *    best candidate chosen by measured evidence rather than by the model;
+ *  - `polish_review`  independent reviewers, consensus findings, per-dimension
+ *    scores cross-checked against the local scanner.
+ * Guidance: one short always-on section, one on-demand `paper-polish` skill.
+ * @module
+ */
+
+import { scan } from './lib/scan.js'
+import { check } from './lib/check.js'
+import { vocabulary, DOMAINS } from './lib/vocab.js'
+import { guidanceSection, polishSkill } from './lib/guidance.js'
+import { MODES } from './lib/prompts.js'
+import { cloudRewrite, cloudReview, cloudStatus } from './lib/revise.js'
+import { withPreset, PRESET_IDS } from './lib/presets.js'
+import { loadGlossary, saveGlossary, mergeEntries, removeEntries, learnTerms, extractTerms, findConflicts, auditText, glossaryBlock } from './lib/glossary.js'
+import { detectFormat, splitUnits, compareSpans, maskInline, restore, applyUnits, renderReport, polishedPath } from './lib/apply.js'
+import { renderPanel } from './lib/panel.js'
+import { runPipeline } from './lib/pipeline.js'
+import { inspectMath, MATH_FINDING_KINDS } from './lib/math.js'
+import { wordDiff, renderUnified, renderInlineHtml, renderSideBySideHtml, diffSummary } from './lib/diff.js'
+import { extractFormulas } from './lib/formula.js'
+import { guardUnit, hardReasons, DEFAULT_MIN_RETENTION } from './lib/guard.js'
+import { classifyUnit, routesForUnit, routingTable, UNIT_KINDS, UNIT_LABELS } from './lib/router.js'
+import { insideWorkspace, readText, writeText } from './lib/store.js'
+import { readdir, readFile } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
+import { auditRubric, RUBRIC_IDS } from './lib/rubric.js'
+import { checkRefs, REF_KINDS } from './lib/refs.js'
+import { traceScore } from './lib/trace.js'
+import { assess, prescribe, deai } from './lib/humanize.js'
+import { gptSignature, gptPrescribe, deGpt } from './lib/gpt.js'
+import { collectAudit, renderAudit } from './lib/audit.js'
+import { statsNow as cacheStats, top as cacheTop, clear as cacheClear, prune as cachePrune, configure as cacheConfigure } from './lib/cache.js'
+import { loadRules, saveRules, mergeRules, addRules, dropRules, setThresholds, RULES_RELATIVE } from './lib/guard-rules.js'
+import { checkTemplate, TEMPLATE_IDS, TEMPLATES } from './lib/template.js'
+import { inspectQueue, enqueue, cancelTask, clearQueue, TASK_STATES } from './lib/queue.js'
+import {
+  materialise, branchRows, createBranch, deleteBranch, syncBranch, pushBranch, writeBranchEntries,
+} from './lib/glossary.js'
+import {
+  loadVersions, saveVersions, snapshotFile, listSnapshots, restoreSnapshot,
+  setUnitStates, getUnitStates, reviewSummary, UNIT_STATES, STATE_LABELS, VERSIONS_RELATIVE,
+} from './lib/versions.js'
+import { withSanitize } from './lib/sanitize.js'
+import { recent, record, reset, totals, routingLog, fallbackLog, termLog, guardStats, noteTerm, setWorkspace, lastWorkspace, setSource, lastSource } from './lib/state.js'
+import { forgetCatalog, spendNow, selectRoutes, callModel, parseJsonObject } from './lib/cloud.js'
+import { extractNumbers } from './lib/text.js'
+import { lintText } from './lib/lint.js'
+import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from './lib/caption.js'
+
+/** Stable Loader identity. */
+export const name = 'dsh-paper-polish'
+
+/** Required Host services; the plugin stays inactive where one is absent. */
+export const inject = ['tools', 'systemPrompt', 'skills', 'llm', 'workingDirectory']
+
+/** Default tunables; the bundle patch layer may override any of them. */
+const DEFAULTS = Object.freeze({
+  maxSentenceWords: 35,
+  maxSentenceChars: 62,
+  maxChangeRatio: 0.65,
+  issueLimit: 40,
+  tableRows: 24,
+  preset: 'general',
+  pipelineMaxUnits: 40,
+  panelFile: '.dsh-paper-polish/panel.html',
+  guidance: true,
+  skill: true,
+  guard: Object.freeze({
+    minRetention: DEFAULT_MIN_RETENTION,
+    formulaIsolation: true,
+    retry: true,
+    protectedPhrases: [],
+  }),
+  routing: Object.freeze({
+    description: [],
+    derivation: [],
+    abstract_conclusion: [],
+    error_analysis: [],
+  }),
+  cloud: Object.freeze({
+    models: [],
+    variants: 2,
+    concurrency: 3,
+    timeoutMs: 90_000,
+    maxCalls: 12,
+    maxInputChars: 16_000,
+    chunkChars: 2_600,
+    refineRounds: 1,
+    maxTokens: 2_000,
+    temperature: [0.25, 0.6],
+  }),
+})
+
+/** Merge patch config over defaults, with a deep merge for `cloud`. */
+export function resolveConfig(config) {
+  const merged = {
+    ...DEFAULTS,
+    cloud: { ...DEFAULTS.cloud },
+    guard: { ...DEFAULTS.guard, protectedPhrases: [...DEFAULTS.guard.protectedPhrases] },
+    routing: { ...DEFAULTS.routing },
+    explicitKeys: [],
+  }
+  for (const kind of UNIT_KINDS) merged.routing[kind] = [...(DEFAULTS.routing[kind] ?? [])]
+  if (config === undefined || config === null || typeof config !== 'object') return withPreset(merged)
+  for (const key of Object.keys(DEFAULTS)) {
+    const value = config[key]
+    if (value === undefined) continue
+    if (key === 'cloud' && typeof value === 'object' && value !== null) {
+      for (const [inner, given] of Object.entries(value)) {
+        if (inner in DEFAULTS.cloud && given !== undefined && given !== null) merged.cloud[inner] = given
+      }
+      continue
+    }
+    if (key === 'guard' && typeof value === 'object' && value !== null) {
+      for (const [inner, given] of Object.entries(value)) {
+        if (!(inner in DEFAULTS.guard) || given === undefined || given === null) continue
+        if (inner === 'protectedPhrases') {
+          if (Array.isArray(given)) merged.guard.protectedPhrases = given.map(String).filter(Boolean)
+          continue
+        }
+        if (typeof DEFAULTS.guard[inner] === 'boolean' && typeof given === 'boolean') merged.guard[inner] = given
+        else if (typeof DEFAULTS.guard[inner] === 'number' && Number.isFinite(given) && given > 0 && given <= 1) {
+          merged.guard[inner] = Number(given)
+          merged.explicitKeys.push(`guard.${inner}`)
+        }
+      }
+      continue
+    }
+    if (key === 'routing' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      for (const [kind, list] of Object.entries(value)) {
+        if (!UNIT_KINDS.includes(kind) || !Array.isArray(list)) continue
+        merged.routing[kind] = list.map(String).filter(Boolean)
+      }
+      continue
+    }
+    if (key === 'preset' && typeof value === 'string') { merged.preset = value; continue }
+    if (typeof DEFAULTS[key] === 'string' && typeof value === 'string' && value.trim().length > 0) merged[key] = value.trim()
+    else if (typeof DEFAULTS[key] === 'boolean' && typeof value === 'boolean') merged[key] = value
+    else if (typeof DEFAULTS[key] === 'number' && Number.isFinite(value) && Number(value) > 0) {
+      merged[key] = Number.isInteger(DEFAULTS[key]) ? Math.floor(value) : Number(value)
+      merged.explicitKeys.push(key)
+    }
+  }
+  if (!Array.isArray(merged.cloud.models)) merged.cloud.models = []
+  if (!Array.isArray(merged.cloud.temperature)) merged.cloud.temperature = [Number(merged.cloud.temperature) || 0.4]
+  return withPreset(merged)
+}
+
+const SEV_MARK = { high: '‼', medium: '⚠', low: '·' }
+
+/** Text content block helper. */
+function text(lines) {
+  return [{ type: 'text', text: lines.filter(Boolean).join('\n') }]
+}
+
+/** The scanner tool. */
+function scanTool(config, ctx) {
+  return {
+    name: 'polish_scan',
+    description: 'Diagnose a manuscript excerpt before or after polishing: sentence-length outliers, AI-flavoured diction, vague quantifiers without data, nominalisations, colloquial phrasing, format drift (punctuation, units, thousand separators), terminology variants, and a heuristic 0-100 score comparable between runs. Accepts inline text or a workspace file. Read-only and deterministic; formulas and code are excluded automatically, and for .tex/.typ sources the markup is stripped to running prose first so the sentence statistics mean something. Run it on the original first, then again after revision to confirm the score improved and no new high-severity issues appeared.',
+    parameters: {
+      text: { type: 'string', description: 'Manuscript excerpt to diagnose (Markdown or LaTeX tolerated). Use file for a whole document.' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection for the file/source handling.' },
+      stripLatex: { type: 'boolean', description: 'For tex/typ: reduce markup to running prose before counting sentences; default true. Set false to scan the raw source.' },
+      maxSentenceWords: { type: 'integer', description: `English long-sentence threshold in words; default ${config.maxSentenceWords}.` },
+      maxSentenceChars: { type: 'integer', description: `Chinese long-sentence threshold in characters; default ${config.maxSentenceChars}.` },
+      issueLimit: { type: 'integer', description: `Maximum issues returned; default ${config.issueLimit}.` },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue style preset that sets the length thresholds; default "${config.preset ?? 'general'}".` },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          lang: { type: 'string' },
+          score: { type: 'integer' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stripped: { type: 'boolean' },
+          stats: { type: 'object', additionalProperties: true },
+          counters: { type: 'object', additionalProperties: true },
+          issues: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+        },
+      },
+      render: (_args, value) => text([
+        value.note,
+        `${value.source ?? '(inline)'} · ${value.format ?? 'txt'}${value.stripped ? '（已剥离 LaTeX/Typst 标记后统计）' : ''}`,
+        `lang=${value.lang} score=${value.score}/100 · ${value.stats?.sentences ?? 0} sentences · ${value.stats?.words ?? 0} words / ${value.stats?.cjkChars ?? 0} chars · avg ${value.stats?.avgUnits ?? 0} · max ${value.stats?.maxUnits ?? 0}`,
+        `issues=${(value.issues ?? []).length}${(value.issues ?? []).length > 0 ? ` · high ${(value.issues ?? []).filter(item => item.severity === 'high').length} / medium ${(value.issues ?? []).filter(item => item.severity === 'medium').length} / low ${(value.issues ?? []).filter(item => item.severity === 'low').length}` : ''}${value.omitted ? ` (+${value.omitted} 未列出)` : ''}`,
+        ...(value.issues ?? []).map(issue => `${SEV_MARK[issue.severity] ?? '·'} S${issue.sentence || '-'} [${issue.severity}] ${issue.rule}: ${issue.note}${issue.fix ? ` → ${issue.fix}` : ''} | ${issue.excerpt}`),
+        value.omitted > 0 ? `… ${value.omitted} more issues withheld; raise issueLimit to see them.` : '',
+      ]),
+    },
+    async execute(args, exec) {
+      const eff = withPreset(config, args?.preset)
+      const loaded = await loadSource(ctx, args, exec, 'SCAN')
+      if (loaded.error !== undefined) {
+        const blank = scan('', {})
+        return { ...blank, source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'txt', stripped: false, note: loaded.error }
+      }
+      const markable = loaded.format === 'tex' || loaded.format === 'typ'
+      const strip = markable && args?.stripLatex !== false
+      const body = strip ? stripMarkup(loaded.raw) : loaded.raw
+      const out = scan(body, {
+        maxWords: args?.maxSentenceWords ?? eff.maxSentenceWords,
+        maxChars: args?.maxSentenceChars ?? eff.maxSentenceChars,
+        issueLimit: args?.issueLimit,
+      })
+      return { ...out, source: loaded.source, format: loaded.format, stripped: strip }
+    },
+  }
+}
+
+/**
+ * Reduce LaTeX/Typst markup to running prose so sentence statistics describe the
+ * text a reader sees, not the preamble: environments and commands vanish, the
+ * argument text of a command survives, math and comments are dropped.
+ * @param {string} source - raw source.
+ * @returns {string} prose-ish text.
+ */
+function stripMarkup(source) {
+  return String(source ?? '')
+    .replace(/(^|\n)\s*%.*$/g, '$1 ')
+    .replace(/(^|\n)\s*\/\/.*$/g, '$1 ')
+    .replace(/\\(?:begin|end)\{[^{}]*\}(\[[^\]]*\])?/g, ' ')
+    .replace(/\\(?:item|newline|linebreak|quad|qquad|,|;|:|!)\b/g, ' ')
+    .replace(/\\[A-Za-z@]+\*?\{([^{}]*)\}/g, ' $1 ')
+    .replace(/\\[A-Za-z@]+\*?(\[[^\]]*\])?/g, ' ')
+    .replace(/\$[^$]*\$/g, ' ')
+    .replace(/\$\$[\s\S]{0,4000}?\$\$/g, ' ')
+    .replace(/[{}~]/g, ' ')
+    .replace(/\\([\\&_%#])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+}
+
+/** The revision guard tool. */
+function checkTool(config, ctx) {
+  return {
+    name: 'polish_check',
+    description: 'Guard a revision: align the original excerpt with the polished rewrite and verify that numbers, citation markers, named entities, term variants, and claim strength survived. Returns verdict pass/warn/fail with retention, change ratio, length ratio, score delta, and a sentence-level alignment table. A fail means lost or invented facts — restore them before showing the user anything. Run it after every small batch, and let polish_rewrite run it for you automatically.',
+    parameters: {
+      before: { type: 'string', required: true, description: 'Original text exactly as it was before the batch edit.' },
+      after: { type: 'string', required: true, description: 'Rewritten text to validate against `before`.' },
+      maxRows: { type: 'integer', description: `Alignment rows to return; default ${config.tableRows}.` },
+      maxChangeRatio: { type: 'number', description: `Ratio above which a batch counts as over-rewritten; default ${config.maxChangeRatio}.` },
+      minRetention: { type: 'number', description: `Retention floor (0-1); below it the batch fails. Default ${config.guard.minRetention} in strict mode, 0.35 otherwise.` },
+      strict: { type: 'boolean', description: `Also apply the paragraph guard: formulas byte-identical, model assumptions and the ${config.guard.protectedPhrases.length} locked phrase(s) intact, retention floor enforced; default false.` },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Format used for formula isolation in strict mode; default tex.' },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue preset used when maxChangeRatio is omitted; default "${config.preset ?? 'general'}".` },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          metrics: { type: 'object', additionalProperties: true },
+          violations: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          advisories: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          table: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          reasons: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          flagged: { type: 'boolean' },
+          retry: { type: 'boolean' },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        const m = value.metrics ?? {}
+        return text([
+          `${value.verdict.toUpperCase()} — ${value.note}`,
+          `retention=${m.retention} change=${m.changeRatio} length=${m.lengthRatio}× sentences=${m.sentencesBefore}→${m.sentencesAfter} score=${m.scoreBefore}→${m.scoreAfter} pairs=${m.matchedPairs}`,
+          ...(value.flagged ? [`⚑ 保留率低于阈值，建议重试而不是采纳`] : []),
+          ...(value.reasons ?? []).map(row => `▪ ${row.kind}: ${row.detail}${row.fix ? ` → ${row.fix}` : ''}`),
+          ...(value.violations ?? []).map(row => `✗ ${row.kind}: ${row.detail} → ${row.fix}`),
+          ...(value.advisories ?? []).map(row => `⚠ ${row.kind}: ${row.detail} → ${row.fix}`),
+          ...(value.table ?? []).map(row => `${row.before ?? '—'}→${row.after ?? '—'} [${row.change} ${row.similarity}] ${row.excerpt}`),
+          value.omitted > 0 ? `… ${value.omitted} alignment rows withheld.` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      let eff = withPreset(config, args?.preset)
+      const before = String(args?.before ?? '')
+      const after = String(args?.after ?? '')
+      if (args?.strict === true) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd !== undefined) {
+          const loadedRules = await loadRules(where.cwd)
+          const merged = mergeRules(eff, loadedRules.rules)
+          eff = { ...eff, guard: merged, forbidden: merged.forbiddenKeywords }
+        }
+        const outcome = guardUnit(before, after, args?.format ?? 'tex', {
+          minRetention: args?.minRetention ?? eff.guard.minRetention,
+          maxChangeRatio: args?.maxChangeRatio ?? eff.maxChangeRatio,
+          protectedPhrases: eff.guard.protectedPhrases,
+          forbidden: eff.forbidden ?? [],
+          formulaIsolation: eff.guard.formulaIsolation,
+          checkRows: args?.maxRows ?? eff.tableRows,
+        })
+        record('check', { strict: true, verdict: outcome.verdict, flagged: outcome.flagged })
+        return {
+          ...outcome.guard,
+          verdict: outcome.verdict,
+          flagged: outcome.flagged,
+          retry: outcome.retry,
+          reasons: outcome.reasons,
+          note: outcome.verdict === 'fail'
+            ? '未通过：公式、假设或事实有变动，先还原再谈风格。'
+            : outcome.flagged
+              ? '事实与公式守恒，但改动幅度过大：建议按更小的批次重试。'
+              : outcome.guard.note,
+        }
+      }
+      return check(before, after, {
+        maxRows: args?.maxRows,
+        maxChangeRatio: args?.maxChangeRatio ?? eff.maxChangeRatio,
+        ...(args?.minRetention === undefined ? {} : { minRetention: Number(args.minRetention) }),
+      })
+    },
+  }
+}
+
+/** The dictionary tool. */
+function vocabTool() {
+  return {
+    name: 'polish_vocab',
+    description: `Look up academic substitutions and section skeletons: colloquial→written, nominalisation→verb, AI cliché→plain phrasing, vague quantifier→metric placeholder, connective sets, and sentence templates for ${DOMAINS.join('/')}. Use it while rewriting instead of guessing a substitute.`,
+    parameters: {
+      text: { type: 'string', description: 'Scan this excerpt for every dictionary hit (ranked by count).' },
+      query: { type: 'string', description: 'Single phrase to look up, e.g. “进行…的分析” or “utilize”.' },
+      lang: { type: 'string', enum: ['zh', 'en'], description: 'Restrict to one language; default both.' },
+      domain: { type: 'string', description: `Section name for sentence skeletons: ${DOMAINS.join('/')}.` },
+      limit: { type: 'integer', description: 'Maximum entries returned; default 12.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          matches: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          hits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          categories: { type: 'object', additionalProperties: true },
+          templates: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          note: { type: 'string' },
+        },
+      },
+      render: (_args, value) => text([
+        value.note,
+        ...(value.hits ?? []).map(hit => `⚡ ${hit.lang}/${hit.family} 「${hit.from}」 ×${hit.count} @ ${hit.where} → ${hit.to.join(' / ')}`),
+        ...(value.matches ?? []).map(match => `↔ ${match.lang}/${match.family} 「${match.from}」 → ${match.to.join(' / ')}${match.note ? ` (${match.note})` : ''}`),
+        ...(value.templates ?? []).map(template => `¶ [${template.lang}] ${template.text}`),
+      ]),
+    },
+    async execute(args) {
+      return vocabulary({ text: args?.text, query: args?.query, lang: args?.lang, domain: args?.domain, limit: args?.limit })
+    },
+  }
+}
+
+/** Cloud capability discovery tool. */
+function modelsTool(config, llm) {
+  return {
+    name: 'polish_models',
+    description: 'Report which model routes the cloud lane of this plugin can reach: registered providers, advertised models, which are text-capable, which the selector would pick for polish_rewrite / polish_review, the active fan-out policy, and cumulative token spend for this plugin instance. Use it before a large rewrite job, and with refresh=true right after the user changes model or provider settings.',
+    parameters: {
+      refresh: { type: 'boolean', description: `Force rediscovery; default false (cached ${Math.round(config.cloud.timeoutMs / 1000)}s).` },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          providers: { type: 'array', items: { type: 'string' } },
+          models: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          selected: { type: 'array', items: { type: 'string' } },
+          policy: { type: 'object', additionalProperties: true },
+          spend: { type: 'object', additionalProperties: true },
+          modes: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      render: (_args, value) => text([
+        `providers: ${value.providers.join(', ') || '(none)'}`,
+        `selected for fan-out: ${value.selected.join(', ') || '(none usable)'}`,
+        ...(value.models ?? []).map(model => `${model.usable ? '✓' : '✗'} ${model.route}${model.name ? ` — ${model.name}` : ''}${model.note ? ` (${model.note})` : ''}`),
+        `policy: variants=${value.policy?.variants} concurrency=${value.policy?.concurrency} chunkChars=${value.policy?.chunkChars} maxCalls=${value.policy?.maxCalls} timeoutMs=${value.policy?.timeoutMs} refine=${value.policy?.refineRounds}`,
+        `spend so far: ${value.spend?.calls ?? 0} calls, ${value.spend?.inputTokens ?? 0} in / ${value.spend?.outputTokens ?? 0} out tokens, ${value.spend?.failed ?? 0} failed, ${(Math.round((value.spend?.ms ?? 0) / 100) / 10)}s`,
+        `modes: ${value.modes.join('/')}`,
+      ]),
+    },
+    async execute(args) {
+      return cloudStatus(llm, config, args?.refresh === true)
+    },
+  }
+}
+
+/** The cloud rewrite tool. */
+function rewriteTool(config, llm, ctx) {
+  return {
+    name: 'polish_rewrite',
+    description: 'Rewrite a manuscript excerpt through several cloud models at once, then keep only what passes the deterministic guard: every candidate is checked with the same before/after fact-preservation test used by polish_check, failures are sent back to the model once with the checker report, and the winner is chosen by measured score, retention, and violation count — not by the model claiming it is good. Long input is chunked with a shared fact sheet so terminology stays consistent. Use it when the current model is weak at academic prose, when the user asks for a better version or alternatives, or after polish_scan shows many high-severity issues. Costs cloud tokens; check polish_models first for big jobs.',
+    parameters: {
+      text: { type: 'string', required: true, description: 'Excerpt to rewrite. Chunked automatically above cloud.chunkChars.' },
+      mode: {
+        type: 'string',
+        enum: Object.keys(MODES),
+        description: `conservative = minimal fixes; academic = formal journal register (default); concise = cut redundancy; native = native-author rewrite; translate = cross-language submission; rebuttal = reviewer response.`,
+      },
+      target: { type: 'string', enum: ['auto', 'zh', 'en'], description: 'Output language; auto keeps the source language.' },
+      models: { type: 'array', items: { type: 'string' }, description: 'Explicit "provider/model" routes; omitted uses cloud.models then auto-selection.' },
+      variants: { type: 'integer', description: `Number of routes to fan out over, 1-4; default ${config.cloud.variants}.` },
+      keepTerms: { type: 'array', items: { type: 'string' }, description: 'Terms that must appear unchanged.' },
+      note: { type: 'string', description: 'Extra author instruction (style, venue, journal word limits). Obeyed only when it cannot change facts.' },
+      branch: { type: 'string', description: 'Glossary branch scope to inject (draft/en/final…); omit for the base table.' },
+      refine: { type: 'boolean', description: `Send guard failures back for one repair round; default true (cloud.refineRounds=${config.cloud.refineRounds}).` },
+      chunk: { type: 'boolean', description: 'Set false to forbid paragraph chunking.' },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue contract for the rewrite and its guard; default "${config.preset ?? 'general'}".` },
+      unitKind: { type: 'string', enum: UNIT_KINDS, description: `Force the paragraph class for routing (${UNIT_KINDS.join('/')}); default auto-detected by the router.` },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Source format, used to isolate formulas from the rewrite; default tex.' },
+      minRetention: { type: 'number', description: `Paragraph retention floor; below it the unit is flagged and retried. Default ${config.guard.minRetention}.` },
+      includeText: { type: 'boolean', description: 'Return each candidate text (needed for panels and manual merge); default true.' },
+      panel: { type: 'boolean', description: `Also write an HTML adopt/keep page to ${config.panelFile}; default false.` },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          best: { type: 'string' },
+          keptOriginal: { type: 'string' },
+          guard: { type: 'object', additionalProperties: true },
+          perBlock: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          candidates: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          failures: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          routes: { type: 'array', items: { type: 'string' } },
+          rejected: { type: 'array', items: { type: 'string' } },
+          facts: { type: 'string' },
+          blocks: { type: 'integer' },
+          mode: { type: 'string' },
+          target: { type: 'string' },
+          unitKind: { type: 'string' },
+          routing: { type: 'object', additionalProperties: true },
+          flagged: { type: 'integer' },
+          guardNotes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          spend: { type: 'object', additionalProperties: true },
+          error: { type: 'string' },
+          hint: { type: 'string' },
+          unchanged: { type: 'integer' },
+          verbatim: { type: 'integer' },
+          changed: { type: 'integer' },
+          note: { type: 'string' },
+          panelPath: { type: 'string' },
+          panelError: { type: 'string' },
+          glossary: { type: 'integer' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.status !== 'ok' && value.status !== 'partial') {
+          return text([
+            `REWRITE ${String(value.status).toUpperCase()}: ${value.error ?? '未完成'}`,
+            value.unitKind ? `段落类型：${UNIT_LABELS[value.unitKind] ?? value.unitKind}` : '',
+            ...(value.rejected ?? []).map(item => `· 忽略路由 ${item}`),
+            value.hint ? `→ ${value.hint}` : '',
+            value.guard?.violations?.length ? `守卫仍判定失败：${value.guard.violations.map(v => `${v.kind}(${v.detail})`).join('; ')}` : '',
+            hardReasons(value.guardNotes).length > 0
+              ? `守卫阻断项：${hardReasons(value.guardNotes).map(r => r.kind).join(', ')}` : '',
+            (value.guardNotes ?? []).some(row => row.kind === 'cliche_deletion')
+              ? `精简豁免：${value.guardNotes.find(row => row.kind === 'cliche_deletion').detail}` : '',
+            value.keptOriginal ? '原文保持不变，可改用 polish_scan + polish_check 手工分批润色，或提高 cloud 预算后重试。' : '',
+          ])
+        }
+        const g = value.guard ?? {}
+        const m = g.metrics ?? {}
+        return text([
+          `${value.status === 'partial' ? 'PARTIAL' : 'OK'} — ${value.routes?.length ?? 0} routes × ${value.blocks ?? 1} blocks · ${value.mode}/${value.target} · ${value.facts}`,
+          value.unitKind ? `段落类型：${UNIT_LABELS[value.unitKind] ?? value.unitKind}（路由来源 ${value.routing?.source ?? 'auto'}）→ ${(value.routing?.routes ?? value.routes ?? []).join(', ')}` : '',
+          `guard: ${g.verdict} retention=${m.retention} change=${m.changeRatio} score=${m.scoreBefore}→${m.scoreAfter}${value.flagged ? ` · ⚑ ${value.flagged} 段低于阈值待重写` : ''}${value.unchanged ? ` · ⚠ ${value.unchanged} 块候选未作任何改写` : ''}${value.verbatim ? ` · ${value.verbatim} 块纯公式原样保留` : ''}`,
+          value.unchanged && value.unchanged === value.blocks - (value.verbatim ?? 0)
+            ? '本轮模型没有实际改动正文：常见于候选只回填公式占位或拒绝改写。建议换 mode（native/concise）、提高 variants，或手工指定 models 路由。'
+            : '',
+          ...(hardReasons(value.guardNotes).length > 0
+            ? [hardReasons(value.guardNotes).map(row => `${row.kind}: ${row.detail}`).join(' | ')]
+            : []),
+          (value.guardNotes ?? []).some(row => row.kind === 'formula_isolated')
+            ? `公式隔离：${value.guardNotes.find(row => row.kind === 'formula_isolated').detail}` : '',
+          value.glossary ? `glossary: ${value.glossary} 条术语已作为硬约束注入` : '',
+          ...(g.violations ?? []).map(row => `✗ ${row.kind}: ${row.detail}`),
+          ...(g.advisories ?? []).slice(0, 5).map(row => `⚠ ${row.kind}: ${row.detail}`),
+          ...(value.perBlock ?? []).map(row => `block ${row.block}: ${row.adopted ? 'adopted' : 'KEPT ORIGINAL'}${row.flagged ? ' ⚑' : ''} ${row.best} [${row.options.map(o => `${o.route}=${o.score}${o.verdict === 'fail' ? '!' : ''}${o.flagged ? '?' : ''}${o.spare ? '(spare)' : ''}`).join(' ')}]`),
+          ...(value.failures ?? []).map(row => `✗ ${row.route}${row.block ? ` block ${row.block}` : ''}: ${row.error}`),
+          value.panelPath ? `决策页：${value.panelPath}` : (value.panelError ? `决策页未写入：${value.panelError}` : ''),
+          '',
+          'BEST:',
+          value.best ?? '',
+          `spend: ${value.spend?.calls ?? 0} calls total for this plugin (${value.spend?.inputTokens ?? 0} in / ${value.spend?.outputTokens ?? 0} out tokens)`,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      let eff = withPreset(config, args?.preset)
+      const input = { ...(args ?? {}) }
+      delete input.preset
+      delete input.minRetention
+      // Workspace guard rules extend the profile patch before anything is judged.
+      let glossaryHits = 0
+      const where = await workspaceOf(ctx, exec)
+      if (where.cwd !== undefined) {
+        const loadedRules = await loadRules(where.cwd)
+        const merged = mergeRules(eff, loadedRules.rules)
+        eff = { ...eff, guard: merged, forbidden: merged.forbiddenKeywords }
+      }
+      const floor = Number(args?.minRetention)
+      if (Number.isFinite(floor) && floor > 0 && floor <= 1) eff = { ...eff, guard: { ...eff.guard, minRetention: floor } }
+      if (where.cwd !== undefined) {
+        const { doc } = await loadGlossary(where.cwd)
+        const block = glossaryBlock(materialise(doc, String(args?.branch ?? 'main')), String(input.text ?? ''))
+        if (block.block.length > 0) {
+          glossaryHits = block.keepTerms.length
+          input.keepTerms = [...new Set([...(input.keepTerms ?? []), ...block.keepTerms])]
+          input.note = [input.note, block.block].filter(Boolean).join('\n')
+        }
+      }
+      const out = await cloudRewrite(llm, input, eff, exec?.signal)
+      out.glossary = glossaryHits
+      record('rewrite', {
+        status: out.status,
+        mode: out.mode,
+        kind: out.unitKind,
+        routeSource: out.routing?.source,
+        flagged: out.flagged,
+        routes: (out.routes ?? []).length,
+        blocks: out.blocks ?? 0,
+        guard: out.guard?.verdict,
+        score: out.guard?.metrics ? `${out.guard.metrics.scoreBefore}→${out.guard.metrics.scoreAfter}` : undefined,
+        panel: out.panelPath,
+        terms: out.glossary,
+      })
+      if (args?.panel === true && Array.isArray(out.perBlock) && out.perBlock.length > 0) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd === undefined) {
+          out.panelError = where.error
+          return out
+        }
+        const blocks = out.perBlock.map((row, i) => ({
+          id: row.block ?? i + 1,
+          original: row.source ?? '',
+          candidates: (out.candidates ?? [])
+            .filter(cand => (cand.block ?? 1) === (row.block ?? i + 1))
+            .map(cand => ({
+              route: cand.route,
+              text: cand.revised ?? '',
+              verdict: cand.verdict,
+              score: cand.score,
+              retention: cand.retention,
+              change: cand.change,
+              ...(cand.refined ? { refined: true } : {}),
+            })),
+        }))
+        try {
+          const html = renderPanel({
+            title: 'polish_rewrite 候选对照',
+            meta: { 模式: out.mode, 状态: out.status, 守卫: out.guard?.verdict ?? '-' },
+            blocks,
+          })
+          const absolute = join(where.cwd, config.panelFile)
+          const saved = await writeText(absolute, html)
+          if (saved.ok) out.panelPath = absolute
+          else out.panelError = saved.error
+        } catch (error) {
+          out.panelError = String(error?.message ?? error)
+        }
+      }
+      return out
+    },
+  }
+}
+
+/** The cloud review panel tool. */
+function reviewTool(config, llm) {
+  return {
+    name: 'polish_review',
+    description: 'Ask several cloud models to review a manuscript excerpt independently against a fixed rubric (clarity, logic, evidence match, terminology, quantification, register, reproducibility, figures), then merge their findings locally: repeated findings become consensus, single-reviewer ones are marked as dissent, and the local scanner score is reported next to them so a reviewer praising weak text is visible. Use it before submission, when the user asks "how good is this", or to find issues rewriting cannot fix. It does not change the text.',
+    parameters: {
+      text: { type: 'string', required: true, description: 'Excerpt to review.' },
+      focus: { type: 'string', description: 'What to prioritise, e.g. "reviewer 2 objections", "statistical reporting", "caption self-containment".' },
+      models: { type: 'array', items: { type: 'string' }, description: 'Explicit "provider/model" reviewers; omitted uses cloud.models.' },
+      variants: { type: 'integer', description: `Reviewer count 1-4; default ${config.cloud.variants}.` },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue contract reviewers judge against; default "${config.preset ?? 'general'}".` },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          reviewers: { type: 'array', items: { type: 'string' } },
+          failures: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          scores: { type: 'object', additionalProperties: true },
+          rubric: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          consensus: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          dissent: { type: 'array', items: { type: 'string' } },
+          localScore: { type: 'integer' },
+          localCounters: { type: 'object', additionalProperties: true },
+          spend: { type: 'object', additionalProperties: true },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.status !== 'ok') {
+          return text([`REVIEW ${String(value.status).toUpperCase()}: ${value.error ?? ''}`, `本地扫描分 ${value.localScore ?? '-'}`])
+        }
+        return text([
+          `REVIEW — ${value.reviewers.length} reviewers · local scan ${value.localScore}/100`,
+          `scores: ${Object.entries(value.scores).map(([key, score]) => `${key}=${score ?? '?'}`).join(' ')}`,
+          ...value.consensus.map(row => `${SEV_MARK[row.severity] ?? '·'} [${row.dimension}] ×${row.votes} ${row.where} → ${row.fix}`),
+          value.dissent.length > 0 ? `仅一家提出: ${value.dissent.join('; ')}` : '',
+          ...(value.failures ?? []).map(row => `✗ ${row.route}: ${row.error}`),
+          `spend: ${value.spend?.calls ?? 0} calls (${value.spend?.outputTokens ?? 0} output tokens)`,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const out = await cloudReview(llm, args ?? {}, withPreset(config, args?.preset), exec?.signal)
+      record('review', {
+        status: out.status,
+        reviewers: (out.reviewers ?? []).length,
+        consensus: (out.consensus ?? []).length,
+        localScore: out.localScore,
+      })
+      return out
+    },
+  }
+}
+
+/**
+ * Workspace root for the file-scoped tools.
+ * @param {object} ctx - host context.
+ * @param {object} exec - tool execution handle.
+ * @returns {Promise<{ cwd?: string, error?: string }>} the directory or a reason.
+ */
+async function workspaceOf(ctx, exec) {
+  if (exec?.agent === undefined) return { error: '此工具需要 agent 会话上下文来定位工作目录' }
+  try {
+    const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+    setWorkspace(cwd)
+    return { cwd }
+  } catch (error) {
+    return { error: `工作目录解析失败：${String(error?.message ?? error)}` }
+  }
+}
+
+/** The project glossary tool. */
+function glossaryTool(config, ctx) {
+  return {
+    name: 'polish_glossary',
+    description: 'Keep a project-level terminology table so wording stays identical across sections, across cloud routes, and across sessions. Stored atomically in the workspace at .dsh-paper-polish/glossary.json. Actions: show (current table), learn (extract bilingual definition candidates from a passage, writes nothing), add (merge entries), remove, audit (report where a passage violates the agreed forms). polish_rewrite and polish_pipeline read the same table automatically, so building it early pays off on long manuscripts.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['show', 'learn', 'extract', 'conflicts', 'add', 'remove', 'audit', 'branch-list', 'branch-create', 'branch-delete', 'branch-sync', 'branch-push'], description: 'What to do: table work, or branch management (list/create/delete/sync/pull base updates/push selected rows back).' },
+      text: { type: 'string', description: 'Passage for learn and audit.' },
+      file: { type: 'string', description: 'Manuscript path for extract (whole-document candidate scan).' },
+      branch: { type: 'string', description: 'Branch scope for show/add/remove/audit (e.g. draft, en, final). Omit or “main” for the base table.' },
+      name: { type: 'string', description: 'Branch name for branch-create/branch-delete.' },
+      keys: { type: 'array', items: { type: 'string' }, description: 'For branch-push: entry ids or forms to promote into the base table; omit to push every differing row.' },
+      overwrite: { type: 'boolean', description: 'For branch-create: replace an existing branch.' },
+      minCount: { type: 'integer', description: 'For extract: minimum occurrences to list a candidate; default 2.' },
+      entries: {
+        type: 'array',
+        description: 'Rows for add: zh/en/form/variants/note.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            zh: { type: 'string', description: 'Chinese label.' },
+            en: { type: 'string', description: 'English label.' },
+            form: { type: 'string', description: 'Surface form that must be used; defaults to en or zh.' },
+            variants: { type: 'array', items: { type: 'string' }, description: 'Disallowed alternative spellings.' },
+            note: { type: 'string', description: 'Usage constraint worth remembering.' },
+          },
+        },
+      },
+      targets: { type: 'array', items: { type: 'string' }, description: 'Ids or surface forms to remove.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          path: { type: 'string' },
+          exists: { type: 'boolean' },
+          source: { type: 'string' },
+          branch: { type: 'string' },
+          branches: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          inherited: { type: 'integer' },
+          overridden: { type: 'integer' },
+          dropped: { type: 'integer' },
+          pushed: { type: 'array', items: { type: 'string' } },
+          skipped: { type: 'array', items: { type: 'string' } },
+          kept: { type: 'array', items: { type: 'string' } },
+          entries: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          candidates: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          conflicts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          added: { type: 'array', items: { type: 'string' } },
+          updated: { type: 'array', items: { type: 'string' } },
+          removed: { type: 'array', items: { type: 'string' } },
+          missing: { type: 'array', items: { type: 'string' } },
+          violations: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          saved: { type: 'boolean' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`GLOSSARY ${String(value.action).toUpperCase()}: ${value.error}`])
+        if (value.action === 'learn') {
+          return text([
+            `从该段落抽出 ${value.candidates.length} 个候选（未写入）`,
+            ...value.candidates.slice(0, 20).map(row => `· ${row.zh || '(无中文)'} = ${row.en} [${row.confidence}] ${row.note}`),
+            '确认后用 action=add 提交。',
+          ])
+        }
+        if (value.action === 'extract') {
+          return text([
+            `全文候选术语 ${value.candidates.length} 个（来自 ${value.source ?? '(inline)'}，未写入）`,
+            ...value.candidates.slice(0, 40).map((row, i) => `${i + 1}. ${row.zh || '(无中文)'} = ${row.en || row.form} ×${row.count}${row.firstLine ? ` @行${row.firstLine}` : ''} [${row.confidence}]${row.known ? ' 已在表内' : ''} ${row.note ?? ''}`),
+            value.candidates.length > 40 ? `… ${value.candidates.length - 40} 条未列出` : '',
+            '把要采纳的行用 action=add 提交（entries 传同一批 zh/en/form），即可入库。',
+          ])
+        }
+        if (value.action === 'conflicts') {
+          return text([
+            value.conflicts.length === 0 ? '术语表没有发现冲突。' : `发现 ${value.conflicts.length} 组冲突：`,
+            ...value.conflicts.map(row => `‼ ${row.kind}：${row.detail}（${row.forms.join(' / ')}）→ ${row.fix}`),
+            value.conflicts.length > 0 ? '冲突未解决时 polish_pipeline 会停在起点不消耗 token。' : '',
+          ])
+        }
+        if (value.action === 'audit') {
+          return text([
+            `审计 ${value.path}`,
+            ...(value.violations ?? []).map(row => `‼ 段 ${row.sentence} 用了「${row.used}」，应为「${row.term}」 | ${row.excerpt}`),
+            ...(value.missing ?? []).map(row => `⚠ 表内术语「${row}」在文中一次都没出现首选写法`),
+            (value.violations ?? []).length === 0 && (value.missing ?? []).length === 0 ? '未发现术语违反。' : '',
+          ])
+        }
+        if (value.action === 'add') return text([`已保存 ${value.path}`, `新增 ${value.added.join(', ') || '无'}；更新 ${value.updated.join(', ') || '无'}；表内共 ${value.entries.length} 条`])
+        if (value.action === 'remove') return text([`已保存 ${value.path}`, `删除 ${value.removed.join(', ') || '无'}；未找到 ${value.missing.join(', ') || '无'}；余 ${value.entries.length} 条`])
+        if (value.action.startsWith('branch-')) {
+          const rows = value.branches ?? []
+          return text([
+            `${value.action}：${value.error ?? `分支表共 ${rows.length} 个分支`}`,
+            ...rows.map(row => `· ${row.name}：生效 ${row.entries} 条（覆写 ${row.overridden} / 剔除 ${row.dropped}）${row.stale ? ' ⚠ 主表已更新，可 branch-sync' : ''} · ${row.at ? new Date(row.at).toLocaleDateString() : '—'}`),
+            value.pushed?.length ? `已回推主表：${value.pushed.join('、')}` : '',
+            value.skipped?.length ? `未处理：${value.skipped.join('、')}` : '',
+            value.added?.length || value.updated?.length ? `同步：新增 ${value.added.length}、更新 ${value.updated.length}、保留分支自有 ${value.kept.length}` : '',
+          ])
+        }
+        return text([
+          `${value.exists ? '已存在' : '尚未创建'} ${value.path}${value.branch && value.branch !== 'main' ? ` · 分支 ${value.branch}（继承 ${value.inherited}，覆写 ${value.overridden}，剔除 ${value.dropped}）` : ''}`,
+          ...(value.entries ?? []).map(entry => `· ${entry.zh || '(—)'} = ${entry.en || '(—)'} → 统一写作「${entry.form}」${entry.variants?.length ? `（避免 ${entry.variants.filter(v => v !== entry.form).join('/') || '—'}）` : ''}${entry.note ? ` · ${entry.note}` : ''}`),
+          value.entries?.length === 0 ? '空表：用 action=learn 从正文抽候选，再 action=add 落表。' : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'show')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { action, error: where.error }
+      const loaded = await loadGlossary(where.cwd)
+      const scope = (String(args?.branch ?? 'main').trim().toLowerCase() || 'main')
+      const active = action.startsWith('branch-') ? null : materialise(loaded.doc, scope)
+      let result
+      if (action === 'branch-list') {
+        result = { action, path: loaded.path, exists: loaded.exists, branch: 'main', entries: loaded.doc.entries, branches: branchRows(loaded.doc) }
+      } else if (action === 'branch-create') {
+        const out = createBranch(loaded.doc, args?.name, { overwrite: args?.overwrite === true })
+        const saved = out.error === undefined ? await saveGlossary(where.cwd, out.doc) : { ok: false, path: loaded.path, error: out.error }
+        result = {
+          action, path: saved.path, branches: branchRows(out.doc),
+          ...(out.error === undefined ? { branch: out.branch, entries: materialise(out.doc, out.branch).entries } : { error: out.error }),
+          ...(saved.error === undefined ? {} : { error: saved.error }),
+        }
+      } else if (action === 'branch-delete') {
+        const out = deleteBranch(loaded.doc, args?.name)
+        const saved = await saveGlossary(where.cwd, out.doc)
+        result = {
+          action, path: saved.path, branches: branchRows(out.doc), entries: out.doc.entries,
+          ...(out.removed ? {} : { error: `没有分支 ${String(args?.name ?? '')}` }),
+        }
+      } else if (action === 'branch-sync') {
+        const out = syncBranch(loaded.doc, scope)
+        const saved = await saveGlossary(where.cwd, out.doc)
+        result = {
+          action, path: saved.path, branch: scope, added: out.added, updated: out.updated, kept: out.kept,
+          entries: materialise(out.doc, scope).entries, branches: branchRows(out.doc),
+          ...(out.error === undefined ? {} : { error: out.error }),
+        }
+      } else if (action === 'branch-push') {
+        const out = pushBranch(loaded.doc, scope, args?.keys)
+        const saved = await saveGlossary(where.cwd, out.doc)
+        result = {
+          action, path: saved.path, branch: scope, pushed: out.pushed, skipped: out.skipped,
+          entries: out.doc.entries, branches: branchRows(out.doc),
+          ...(out.error === undefined ? {} : { error: out.error }),
+        }
+      } else if (action === 'learn') {
+        result = { action, path: loaded.path, candidates: learnTerms(String(args?.text ?? '')) }
+      } else if (action === 'extract') {
+        const found = await loadSource(ctx, args, exec, 'GLOSSARY')
+        if (found.error !== undefined) return { action, path: loaded.path, error: found.error, candidates: [] }
+        result = {
+          action,
+          path: loaded.path,
+          source: found.source,
+          candidates: extractTerms(found.raw, active ?? loaded.doc, { minCount: args?.minCount, limit: args?.limit }),
+        }
+      } else if (action === 'conflicts') {
+        result = {
+          action, path: loaded.path, exists: loaded.exists, branch: scope,
+          entries: active.entries, conflicts: findConflicts(active),
+        }
+      } else if (action === 'audit') {
+        const audit = auditText(String(args?.text ?? ''), active)
+        result = { action, path: loaded.path, branch: scope, violations: audit.violations, missing: audit.missing }
+      } else if (action === 'add') {
+        const merged = mergeEntries(active ?? loaded.doc, args?.entries ?? [])
+        if (scope === 'main') {
+          const saved = await saveGlossary(where.cwd, merged.doc)
+          result = {
+            action, path: saved.path, exists: true, saved: saved.ok,
+            entries: merged.doc.entries, added: merged.added, updated: merged.updated,
+            ...(saved.error ? { error: saved.error } : {}),
+          }
+        } else {
+          const doc2 = writeBranchEntries(loaded.doc, scope, merged.doc.entries)
+          const saved = await saveGlossary(where.cwd, doc2)
+          result = {
+            action, branch: scope, path: saved.path, exists: true, saved: saved.ok,
+            entries: materialise(doc2, scope).entries, added: merged.added, updated: merged.updated,
+            branches: branchRows(doc2),
+            ...(saved.error ? { error: saved.error } : {}),
+          }
+        }
+      } else if (action === 'remove') {
+        const cut = removeEntries(active ?? loaded.doc, args?.targets ?? [])
+        if (scope === 'main') {
+          const saved = await saveGlossary(where.cwd, cut.doc)
+          result = {
+            action, path: saved.path, exists: true, saved: saved.ok,
+            entries: cut.doc.entries, removed: cut.removed, missing: cut.missing,
+            ...(saved.error ? { error: saved.error } : {}),
+          }
+        } else {
+          const doc2 = writeBranchEntries(loaded.doc, scope, cut.doc.entries)
+          const saved = await saveGlossary(where.cwd, doc2)
+          result = {
+            action, branch: scope, path: saved.path, exists: true, saved: saved.ok,
+            entries: materialise(doc2, scope).entries, removed: cut.removed, missing: cut.missing,
+            branches: branchRows(doc2),
+            ...(saved.error ? { error: saved.error } : {}),
+          }
+        }
+      } else {
+        result = {
+          action: 'show', path: loaded.path, exists: loaded.exists, branch: scope,
+          entries: active.entries, inherited: active.inherited, overridden: active.overridden, dropped: active.dropped,
+          branches: branchRows(loaded.doc),
+        }
+      }
+      if (result.action === 'add' || result.action === 'remove') {
+        noteTerm({
+          action: result.action,
+          ...(result.added === undefined ? {} : { added: result.added }),
+          ...(result.updated === undefined ? {} : { updated: result.updated }),
+          ...(result.removed === undefined ? {} : { removed: result.removed }),
+          entries: result.entries?.length ?? 0,
+        })
+      }
+      record('glossary', {
+        action: result.action,
+        entries: result.entries?.length,
+        added: result.added?.length,
+        candidates: result.candidates?.length,
+        conflicts: result.conflicts?.length,
+        violations: result.violations?.length,
+        saved: result.saved,
+      })
+      return result
+    },
+  }
+}
+
+/** The file-level editing tool. */
+function applyTool(config, ctx) {
+  return {
+    name: 'polish_apply',
+    description: 'Apply rewrites to a manuscript file without ever touching the original. action=plan lists editable units (prose / heading / protected) so you know what may change; action=edit takes units [{index, text}], rejects any unit whose LaTeX/Typst/Markdown commands, formulas, labels, or link targets drifted, rejects units failing polish_check, applies the survivors, and writes a sibling .polished file plus a .polish-report review document when write=true. Use this instead of hand-editing a .tex file, where a stray brace is easy to introduce.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['plan', 'edit'], description: 'Inspect units, or apply edits.' },
+      file: { type: 'string', description: 'Path relative to the session working directory (.tex/.typ/.md/.txt).' },
+      text: { type: 'string', description: 'Inline source when no file is used.' },
+      format: { type: 'string', description: 'Override format detection: tex/typ/md/txt.' },
+      units: {
+        type: 'array',
+        description: 'For edit: replacements keyed by the unit index from plan.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            index: { type: 'integer', required: true, description: 'Unit index reported by plan.' },
+            text: { type: 'string', required: true, description: 'Rewritten unit text, commands intact.' },
+          },
+        },
+      },
+      write: { type: 'boolean', description: 'Write the polished copy and report; default false (preview only).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          format: { type: 'string' },
+          units: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          applied: { type: 'integer' },
+          rejected: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          formulas: { type: 'integer' },
+          marks: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          polishedPath: { type: 'string' },
+          reportPath: { type: 'string' },
+          snapshot: { type: 'string' },
+          preview: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`APPLY ${String(value.action).toUpperCase()}: ${value.error}`])
+        if (value.action === 'plan') {
+          return text([
+            `format=${value.format} · ${value.units.length} 段（prose 可改，heading/protected 不动）`,
+            ...value.units.slice(0, 60).map(unit => `[${unit.index}] ${unit.kind}${unit.heading ? ` «${unit.heading}»` : ''} ${unit.chars}字 · ${unit.preview}`),
+            value.units.length > 60 ? `… ${value.units.length - 60} 段未列出` : '',
+          ])
+        }
+        return text([
+          `edit(${value.format}): 应用 ${value.applied} 段，拒绝 ${value.rejected.length} 段 · 公式 ${value.formulas ?? 0} 处按字节保留`,
+          ...value.rejected.map(row => `✗ 段 ${row.index}: ${row.reason}`),
+          ...(value.marks ?? []).slice(0, 20).map(row => `段 ${row.index}: ${row.text}`),
+          value.write === undefined ? '' : `输出：${value.polishedPath} / ${value.reportPath}`,
+          value.snapshot ? `快照：${value.snapshot}（polish_versions action=list 可回退）` : '',
+          value.preview ? `---\n${value.preview}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'plan')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { action, error: where.error }
+      const source = String(args?.file ?? '')
+      let raw = ''
+      if (source.length > 0) {
+        const located = insideWorkspace(where.cwd, source)
+        if (located.error !== undefined) return { action, error: located.error }
+        try {
+          raw = await readText(located.path, exec.signal)
+        } catch (error) {
+          return { action, error: `读取 ${source} 失败：${String(error?.message ?? error)}` }
+        }
+      } else {
+        raw = String(args?.text ?? '')
+      }
+      if (raw.trim().length === 0) return { action, error: '没有内容' }
+      const format = detectFormat(source !== '' ? source : args?.format)
+      const units = splitUnits(raw, format)
+      if (action === 'plan') {
+        return {
+          action,
+          format,
+          units: units.map(unit => ({
+            index: unit.index,
+            kind: unit.kind,
+            chars: unit.text.length,
+            ...(unit.heading ? { heading: unit.heading } : {}),
+            preview: unit.text.replace(/\s+/g, ' ').slice(0, 70),
+          })),
+        }
+      }
+      const base = withPreset(config, args?.preset)
+      const loadedRules = await loadRules(where.cwd)
+      const mergedGuard = mergeRules(base, loadedRules.rules)
+      const eff = { ...base, guard: mergedGuard, forbidden: mergedGuard.forbiddenKeywords }
+      const accepted = []
+      const rejected = []
+      const marks = []
+      let formulasKept = 0
+      for (const item of args?.units ?? []) {
+        const unit = units.find(row => row.index === Number(item?.index))
+        if (unit === undefined) { rejected.push({ index: item?.index, reason: '段号不存在' }); continue }
+        if (unit.kind !== 'prose') { rejected.push({ index: unit.index, reason: `${unit.kind} 段不可改` }); continue }
+        if (typeof item.text !== 'string' || item.text.trim().length === 0) { rejected.push({ index: unit.index, reason: '替换文本为空' }); continue }
+        const spans = compareSpans(unit.text, item.text, format)
+        if (!spans.ok) {
+          rejected.push({ index: unit.index, reason: `命令/公式不守恒 缺:${spans.lost.join(' ') || '无'} 多:${spans.gained.join(' ') || '无'}` })
+          continue
+        }
+        const outcome = guardUnit(unit.text, item.text, format, {
+          minRetention: eff.guard.minRetention,
+          maxChangeRatio: eff.maxChangeRatio,
+          protectedPhrases: eff.guard.protectedPhrases,
+          forbidden: eff.forbidden ?? [],
+          formulaIsolation: eff.guard.formulaIsolation,
+          heading: headingBefore(units, unit.index),
+          checkRows: 4,
+        })
+        const factKinds = [...new Set((outcome.guard.violations ?? []).map(row => row.kind))]
+        const blockKinds = [...new Set(hardReasons(outcome.reasons).map(row => row.kind))]
+        const blockers = [...new Set([...blockKinds, ...factKinds])]
+        if (outcome.verdict === 'fail' || outcome.flagged) {
+          const prefix = factKinds.length > 0 ? '事实守卫' : outcome.flagged && factKinds.length === 0 ? '保留率低于阈值' : '守卫失败'
+          rejected.push({ index: unit.index, reason: `${prefix}：${blockers.join(', ') || outcome.verdict}` })
+          continue
+        }
+        accepted.push({ index: unit.index, text: item.text })
+        formulasKept += extractFormulas(unit.text, format).length
+        marks.push({ index: unit.index, ...diffSummary(unit.text, item.text, { format }) })
+      }
+      const applied = applyUnits(raw, format, accepted)
+      const outPath = source.length > 0 ? polishedPath(source) : ''
+      const reportPath = outPath.length > 0 ? polishedPath(source, 'polish-report') : ''
+      const report = renderReport(applied.log, applied.rejected, {
+        source: source || '(inline)',
+        output: outPath || '(not written)',
+        format,
+        stats: {
+          units: units.length,
+          prose: units.filter(row => row.kind === 'prose').length,
+        },
+      })
+      let written = false
+      let snapshotId = ''
+      if (args?.write === true && applied.log.length > 0 && source.length > 0) {
+        const first = await writeText(join(where.cwd, outPath), applied.text)
+        const second = await writeText(join(where.cwd, reportPath), report)
+        if (!first.ok || !second.ok) {
+          return { action, format, applied: applied.log.length, rejected, error: `写入失败：${first.error ?? second.error}` }
+        }
+        written = true
+        const snap = await snapshotFile(where.cwd, outPath, applied.text, {
+          source: 'apply',
+          report: { applied: applied.log.length, rejected: rejected.length, formulas: formulasKept, verdict: rejected.length > 0 ? 'warn' : 'pass' },
+        })
+        if (snap.ok) snapshotId = snap.row.id
+        await setUnitStates(where.cwd, source, [
+          ...accepted.map(row => ({ index: Number(row.index), status: 'adopted', ...(snapshotId ? { snapshotId } : {}) })),
+          ...rejected.map(row => ({
+            index: Number(row.index),
+            status: String(row.reason ?? '').includes('保留率') ? 'rewrite' : 'rejected',
+            ...(row.reason ? { note: String(row.reason).slice(0, 120) } : {}),
+          })),
+        ])
+      }
+      record('apply', {
+        file: source || '(inline)',
+        format,
+        applied: applied.log.length,
+        rejected: rejected.length,
+        formulas: formulasKept,
+        written,
+        ...(snapshotId ? { snapshot: snapshotId } : {}),
+      })
+      return {
+        action,
+        format,
+        applied: applied.log.length,
+        rejected,
+        formulas: formulasKept,
+        marks: marks.slice(0, 30),
+        polishedPath: written ? outPath : '(未写入)',
+        reportPath: written ? reportPath : '(未写入)',
+        ...(snapshotId ? { snapshot: snapshotId } : {}),
+        preview: applied.log.slice(0, 6).map(row => `段 ${row.index}\n- ${row.before.replace(/\s+/g, ' ').slice(0, 120)}\n+ ${row.after.replace(/\s+/g, ' ').slice(0, 120)}`).join('\n'),
+      }
+    },
+  }
+}
+
+/** Nearest heading above a unit, used for assumption and routing context. */
+function headingBefore(units, index) {
+  let heading = ''
+  for (const unit of units) {
+    if (unit.index >= index) break
+    if (unit.kind === 'heading') heading = unit.heading ?? unit.text.replace(/^[#=\s\\]+/, '').replace(/[{}]/g, '').trim()
+  }
+  return heading
+}
+
+/** The whole-document pipeline tool. */
+function pipelineTool(config, ctx, llm) {
+  return {
+    name: 'polish_pipeline',
+    description: 'Run the whole job on one file: split into editable units, learn or load the project glossary, rewrite each prose unit through the cloud lane with the glossary and venue preset injected, refuse any unit whose commands, formulas, or facts drifted, run a cross-document terminology normalisation pass, then write a .polished copy, a .polish-report review document, and a .polish-panel HTML page for block-by-block adopt/keep decisions. The original file is never modified. Costs cloud tokens: budget is bounded by cloud.maxCalls and maxUnits, and remaining units are reported so a long paper can continue.',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the session working directory.' },
+      text: { type: 'string', description: 'Inline source when there is no file.' },
+      format: { type: 'string', description: 'Override format detection: tex/typ/md/txt.' },
+      mode: { type: 'string', enum: Object.keys(MODES), description: 'Rewrite mode per unit; default academic.' },
+      target: { type: 'string', enum: ['auto', 'zh', 'en'], description: 'Output language per unit.' },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue contract; default "${config.preset}".` },
+      maxUnits: { type: 'integer', description: `Prose units to process in this call; default ${config.pipelineMaxUnits}.` },
+      branch: { type: 'string', description: 'Glossary branch scope for this run; omit for the base table.' },
+      normalize: { type: 'boolean', description: 'Run the terminology normalisation pass; default true.' },
+      glossary: { type: 'boolean', description: 'Learn candidate terms when the project table is empty; default true.' },
+      blockOnConflicts: { type: 'boolean', description: 'Stop before spending tokens when the glossary has one-to-many translation conflicts; default true.' },
+      write: { type: 'boolean', description: 'Write the polished file, report, and HTML panel; default false (dry run).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          format: { type: 'string' },
+          source: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          kinds: { type: 'object', additionalProperties: true },
+          routing: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          conflicts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          snapshot: { type: 'string' },
+          lint: { type: 'object', additionalProperties: true },
+          normalized: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          guard: { type: 'object', additionalProperties: true },
+          records: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          withheld: { type: 'integer' },
+          remaining: { type: 'integer' },
+          glossary: { type: 'integer' },
+          artifacts: { type: 'array', items: { type: 'string' } },
+          spend: { type: 'object', additionalProperties: true },
+          error: { type: 'string' },
+          hint: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.status === 'error' || value.status === 'noop') {
+          return text([`PIPELINE ${value.status.toUpperCase()}: ${value.error ?? ''}`, value.hint ? `→ ${value.hint}` : ''])
+        }
+        if (value.status === 'blocked-conflict') {
+          return text([
+            'PIPELINE BLOCKED — 术语表存在冲突，未消耗任何 token',
+            ...value.conflicts.map(row => `‼ ${row.kind}: ${row.detail}（${row.forms.join(' / ')}）→ ${row.fix}`),
+            `→ ${value.hint}`,
+          ])
+        }
+        const s = value.stats ?? {}
+        return text([
+          `PIPELINE — ${value.source} (${value.format}) · 段 ${s.units} prose ${s.prose} 处理 ${s.processed} 改写 ${s.rewritten} 保留 ${s.kept}${s.flagged ? ` ⚑待重写 ${s.flagged}` : ''}`,
+          value.kinds ? `路由分发：${Object.entries(value.kinds).map(([kind, n]) => `${UNIT_LABELS[kind] ?? kind}×${n}`).join(' ')}` : '',
+          (value.routing ?? []).some(row => row.routes.length > 0)
+            ? `路由表：${value.routing.filter(row => row.routes.length > 0).map(row => `${row.label}→${row.routes.join('+')}`).join(' · ')}` : '',
+          `平均分 ${s.scoreBefore}→${s.scoreAfter} · 全文守卫 ${value.guard?.verdict} · 术语表 ${value.glossary} 条 · 统一替换 ${value.normalized.length} 处`,
+          ...value.records.map(row => `${row.status === 'rewritten' ? '✓' : row.status.startsWith('flagged') ? '⚑' : '·'} 段 ${row.unit} [${row.status}]${row.kind ? ` ${UNIT_LABELS[row.kind] ?? row.kind}` : ''}${row.routeSource && row.routeSource !== 'auto' ? ` via ${row.routeSource}` : ''} ${row.beforeScore}→${row.afterScore ?? row.beforeScore}${row.detail ? ` ${row.detail}` : ''}`),
+          value.withheld > 0 ? `… ${value.withheld} 段记录未列出` : '',
+          value.remaining > 0 ? `还有 ${value.remaining} 段未处理：再次调用 polish_pipeline 继续。` : '',
+          ...(value.artifacts ?? []).map(row => `产物：${row}`),
+          value.snapshot ? `快照：${value.snapshot} · 段落状态已写入看板（polish_versions action=states）` : '',
+          value.lint ? `交付门（polish_lint 成稿）：${value.lint.verdict.toUpperCase()} · FAIL ${value.lint.fail} / WARN ${value.lint.warn} · LaTeX未转义 ${value.lint.latexUnescaped} · 全角混拉丁 ${value.lint.fullwidthInLatin} · 无数据强断 ${value.lint.hedgeNoData}${value.lint.todos?.length ? `｜待修：${value.lint.todos.slice(0, 3).join('；')}` : ''}` : '',
+          `spend: ${value.spend?.calls ?? 0} calls (${value.spend?.inputTokens ?? 0} in / ${value.spend?.outputTokens ?? 0} out)`,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { status: 'error', error: where.error }
+      const base = withPreset(config, args?.preset)
+      const loadedRules = await loadRules(where.cwd)
+      const mergedGuard = mergeRules(base, loadedRules.rules)
+      const eff = {
+        ...base,
+        guard: mergedGuard,
+        forbidden: mergedGuard.forbiddenKeywords,
+        pipelineMaxUnits: args?.maxUnits ?? config.pipelineMaxUnits,
+      }
+      const out = await runPipeline(llm, { cwd: where.cwd }, args ?? {}, eff, exec?.signal)
+      const rel = String(args?.file ?? '').trim()
+      if (out.status === 'ok' && args?.write === true && rel.length > 0) {
+        const polished = insideWorkspace(where.cwd, polishedPath(rel))
+        if (polished.error === undefined) {
+          try {
+            const body = await readText(polished.path, exec?.signal)
+            const snap = await snapshotFile(where.cwd, polished.rel, body, {
+              source: 'pipeline',
+              report: {
+                rewritten: out.stats?.rewritten, flagged: out.stats?.flagged, processed: out.stats?.processed,
+                verdict: out.guard?.verdict, kinds: out.kinds,
+              },
+            })
+            if (snap.ok) out.snapshot = snap.row.id
+            // Delivery gate: lint the polished copy that was just written, so the run reports
+            // whether the result is submission-clean, not just how many paragraphs were rewritten.
+            const lr = lintText(body, { format: out.format ?? 'tex' })
+            out.lint = {
+              verdict: lr.verdict,
+              lang: lr.lang,
+              fail: lr.stats.findings.fail,
+              warn: lr.stats.findings.warn,
+              info: lr.stats.findings.info,
+              latexUnescaped: lr.stats.latexUnescaped,
+              fullwidthInLatin: lr.stats.fullwidthInLatin,
+              citationGlue: lr.stats.citationGlue,
+              hedgeNoData: lr.stats.hedgeNoData,
+              gptScore: lr.stats.gptScore,
+              todos: lr.todos.slice(0, 8),
+            }
+          } catch {
+            // no polished copy on disk yet, so nothing to snapshot or lint
+          }
+        }
+        if (Array.isArray(out.records) && out.records.length > 0) {
+          await setUnitStates(where.cwd, rel, out.records.map(row => ({
+            index: Number(row.unit),
+            status: row.status === 'rewritten' ? 'adopted'
+              : String(row.status).startsWith('flagged') ? 'rewrite'
+              : String(row.status).startsWith('rejected') ? 'rejected' : 'pending',
+            ...(row.detail ? { note: String(row.detail).slice(0, 120) } : {}),
+            ...(out.snapshot ? { snapshotId: out.snapshot } : {}),
+          })))
+        }
+      }
+      record('pipeline', {
+        status: out.status,
+        file: out.source,
+        format: out.format,
+        rewritten: out.stats?.rewritten,
+        processed: out.stats?.processed,
+        flagged: out.stats?.flagged,
+        kinds: out.kinds ? Object.entries(out.kinds).map(([kind, n]) => `${kind}×${n}`).join(' ') : undefined,
+        guard: out.guard?.verdict,
+        artifacts: (out.artifacts ?? []).length,
+      })
+      return out
+    },
+  }
+}
+
+/** The maths statics tool. */
+function mathTool(config, ctx) {
+  return {
+    name: 'polish_math',
+    description: 'Statically inspect the mathematics of a manuscript or file: symbols used without a definition, one symbol carrying two meanings, upper/lower case collisions, unit misuse and mixed unit families (mm vs m, K vs °C), subscript and index-range drift, unbalanced braces or unclosed maths environments, and broken or duplicated label references. Read-only and warning-only — it never rewrites a formula, and formula blocks are never sent to a model, so a notation problem is reported with its line number for a human to decide. Run it before submission, after a rewrite, and whenever a reviewer says the notation is inconsistent.',
+    parameters: {
+      text: { type: 'string', description: 'Manuscript excerpt to inspect (use file instead for a whole document).' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      limit: { type: 'integer', description: `Maximum findings returned; default ${config.issueLimit}.` },
+      checkRefs: { type: 'boolean', description: 'Also validate \\label / \\eqref and Typst <label> / @refs; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          verdict: { type: 'string', enum: ['clean', 'warn', 'risk'] },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          symbols: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          formulas: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          kinds: { type: 'array', items: { type: 'string' } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`MATH: ${value.error}`])
+        const s = value.stats ?? {}
+        return text([
+          `${value.verdict.toUpperCase()} — ${value.note}`,
+          `${value.source} (${value.format}) · 公式 ${s.formulas ?? 0}（块 ${s.blockFormulas ?? 0} / 行内 ${s.inlineFormulas ?? 0}）· 符号 ${s.symbols ?? 0}（已定义 ${s.defined ?? 0}）· 单位 ${s.units ?? 0} · 未定义 ${s.undefinedSymbols ?? 0} · 重名 ${s.conflicts ?? 0} · 引用问题 ${s.refIssues ?? 0}`,
+          ...(value.findings ?? []).map(row => `${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} ${row.where} [${row.kind}] ${row.detail}${row.fix ? ` → ${row.fix}` : ''}${row.excerpt ? ` | ${row.excerpt}` : ''}`),
+          value.omitted > 0 ? `… ${value.omitted} 条未列出（提高 limit 查看）。` : '',
+          (value.symbols ?? []).length > 0 ? `符号表 top: ${value.symbols.slice(0, 12).map(row => `${row.display}×${row.count}${row.defined ? '' : '?'}`).join(' ')}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'MATH')
+      if (loaded.error !== undefined) return { verdict: 'clean', error: loaded.error, stats: {}, findings: [], symbols: [], omitted: 0, note: '', source: loaded.source ?? '', format: loaded.format ?? 'tex' }
+      const format = loaded.format
+      const out = inspectMath(loaded.raw, { format, limit: args?.limit, checkRefs: args?.checkRefs !== false })
+      record('math', { source: loaded.source, verdict: out.verdict, findings: out.findings.length, formulas: out.stats.formulas })
+      return {
+        ...out,
+        source: loaded.source || '(inline)',
+        format,
+        kinds: MATH_FINDING_KINDS,
+        formulas: extractFormulas(loaded.raw, format).map(span => ({ kind: span.kind, line: span.line, raw: span.raw.slice(0, 120) })),
+      }
+    },
+  }
+}
+
+/** The change-view tool. */
+function diffTool(config, ctx) {
+  return {
+    name: 'polish_diff',
+    description: 'Show exactly what a polishing pass changed: word-level add/delete highlights for prose, and formulas pulled out into their own register so maths can never be silently edited. Give before/after text, or a source file plus its .polished sibling written by polish_apply / polish_pipeline. Returns a unified text view, an inline HTML highlight, and a two-column HTML view ready for a review page. Read-only.',
+    parameters: {
+      before: { type: 'string', description: 'Original text (or use file).' },
+      after: { type: 'string', description: 'Polished text (or use polished file).' },
+      file: { type: 'string', description: 'Original file path relative to the working directory.' },
+      polished: { type: 'string', description: 'Polished file path; defaults to the .polished sibling of file.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      view: { type: 'string', enum: ['all', 'unified', 'inline', 'side-by-side', 'summary'], description: 'Which renderings to return; default all.' },
+      htmlFile: { type: 'string', description: 'Also write a standalone HTML comparison page to this workspace path.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          changed: { type: 'boolean' },
+          stats: { type: 'object', additionalProperties: true },
+          ops: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          summary: { type: 'string' },
+          unified: { type: 'string' },
+          inlineHtml: { type: 'string' },
+          sideHtml: { type: 'string' },
+          htmlPath: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`DIFF: ${value.error}`])
+        const s = value.stats ?? {}
+        return text([
+          `${value.changed ? 'CHANGED' : 'IDENTICAL'} — ${value.summary}`,
+          `公式 ${s.formulaUnchanged ?? 0} 处未改动${s.formulaChanged ? ` · ‼ ${s.formulaChanged} 处有差异，需人工核对` : '（公式不参与文字 diff）'}`,
+          value.unified ? '--- unified ---' : '',
+          ...(value.unified ? value.unified.split('\n').slice(0, 60) : []),
+          value.htmlPath ? `对照页：${value.htmlPath}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const view = ['all', 'unified', 'inline', 'side-by-side', 'summary'].includes(args?.view) ? args.view : 'all'
+      let before = args?.before
+      let after = args?.after
+      let format = args?.format ?? 'tex'
+      const sourceLabel = String(args?.file ?? '')
+      if (sourceLabel.length > 0 || args?.polished !== undefined) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.error !== undefined) return { status: 'error', error: where.error, stats: {}, ops: [], changed: false }
+        const wanted = sourceLabel.length > 0 ? sourceLabel : String(args.polished)
+        const located = insideWorkspace(where.cwd, wanted)
+        if (located.error !== undefined) return { status: 'error', error: located.error, stats: {}, ops: [], changed: false }
+        format = detectFormat(located.rel)
+        try {
+          if (before === undefined) before = await readText(located.path, exec?.signal)
+        } catch (error) {
+          return { status: 'error', error: `读取 ${wanted} 失败：${String(error?.message ?? error)}`, stats: {}, ops: [], changed: false }
+        }
+        if (after === undefined) {
+          const sibling = insideWorkspace(where.cwd, polishedPath(located.rel))
+          if (sibling.error === undefined) {
+            try {
+              after = await readText(sibling.path, exec?.signal)
+            } catch {
+              return { status: 'error', error: `未找到润色副本 ${sibling.rel}，请先跑 polish_apply/polish_pipeline(write=true)`, stats: {}, ops: [], changed: false }
+            }
+          } else {
+            return { status: 'error', error: '需要 after 或存在的 .polished 文件', stats: {}, ops: [], changed: false }
+          }
+        }
+      }
+      const options = { format }
+      const result = wordDiff(String(before ?? ''), String(after ?? ''), options)
+      const out = {
+        status: 'ok',
+        changed: result.changed,
+        stats: result.stats,
+        ops: result.ops.slice(0, 200),
+        summary: diffSummary(String(before ?? ''), String(after ?? ''), options).text,
+        format,
+        source: sourceLabel || '(inline)',
+      }
+      if (view === 'all' || view === 'unified') out.unified = renderUnified(String(before ?? ''), String(after ?? ''), options)
+      if (view === 'all' || view === 'inline') out.inlineHtml = renderInlineHtml(String(before ?? ''), String(after ?? ''), options)
+      if (view === 'all' || view === 'side-by-side') out.sideHtml = renderSideBySideHtml(String(before ?? ''), String(after ?? ''), options)
+      if (args?.htmlFile) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd !== undefined) {
+          const located = insideWorkspace(where.cwd, String(args.htmlFile))
+          if (located.error === undefined) {
+            const html = `<!doctype html><meta charset="utf-8"><title>润色改动对照</title><style>body{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#1a1d24}del{background:#ffe3e3;text-decoration:line-through}ins{background:#e3f6e9;text-decoration:none}.formula{display:inline-block;background:#eef2ff;border:1px solid #c7d2fe;border-radius:6px;padding:0 6px;font-family:ui-monospace,Consolas,monospace}.diff-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}.col{border:1px solid #dfe3ea;border-radius:10px;padding:12px}.body{white-space:pre-wrap}.formula-register{margin-top:20px;border-top:2px solid #dfe3ea;padding-top:12px}.formula-register ul{list-style:none;padding:0}.formula-register li{display:flex;gap:8px;align-items:baseline;padding:4px 0;flex-wrap:wrap}.formula-register code{font-family:ui-monospace,Consolas,monospace;background:#f4f6fb;padding:2px 6px;border-radius:6px}.tag{font-size:12px;color:#5b6473}.changed code{background:#ffe3e3}.ln{margin-left:auto;font-size:12px;color:#5b6473}</style><h1>${escapeAttribute(out.source)} 改动对照</h1><p class="sub">${out.summary}</p>${out.sideHtml ?? renderSideBySideHtml(String(before ?? ''), String(after ?? ''), options)}`
+            const saved = await writeText(located.path, html)
+            if (saved.ok) out.htmlPath = located.path
+            else out.error = `写入失败：${saved.error}`
+          } else {
+            out.error = located.error
+          }
+        } else {
+          out.error = where.error
+        }
+      }
+      record('diff', { source: out.source, changed: out.changed, added: out.stats.tokensAdded, removed: out.stats.tokensRemoved, formulaChanged: out.stats.formulaChanged })
+      return out
+    },
+  }
+}
+
+/** Read a manuscript from file or inline text for the file-scoped tools. */
+async function loadSource(ctx, args, exec, label) {
+  const source = String(args?.file ?? '')
+  if (source.length === 0) {
+    const raw = String(args?.text ?? '')
+    if (raw.trim().length === 0) return { error: '需要 text 或 file' }
+    return { raw, format: args?.format ?? 'txt', source: '(inline)' }
+  }
+  const where = await workspaceOf(ctx, exec)
+  if (where.error !== undefined) return { error: where.error }
+  const located = insideWorkspace(where.cwd, source)
+  if (located.error !== undefined) return { error: located.error }
+  try {
+    const raw = await readText(located.path, exec?.signal)
+    setSource(located.rel)
+    return { raw, format: args?.format ?? detectFormat(located.rel), source: located.rel }
+  } catch (error) {
+    return { error: `读取 ${source} 失败：${String(error?.message ?? error)}` }
+  }
+}
+
+/** Escape one line for embedding in HTML text. */
+function escapeAttribute(value) {
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+}
+
+/** The snapshot and per-paragraph review-state tool. */
+function versionsTool(config, ctx) {
+  return {
+    name: 'polish_versions',
+    description: 'Version and review ledger for a manuscript. Every round that writes a polished copy also stores a snapshot (timestamp + change report + content), and every paragraph carries a review state — 待审核 pending / 已采纳 adopted / 已驳回 rejected / 待重写 rewrite — so a long paper can be finished across sessions instead of re-read from scratch. Actions: list (browse snapshots), save (snapshot now), restore (roll a file back to one snapshot; default writes a restored copy, overwrite=true replaces the original after snapshotting the current content), states (read the board, filterable), set (batch-update paragraph states). Stored under .dsh-paper-polish/versions.json plus snapshot blobs; the manuscript itself is only touched by an explicit overwrite restore.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'save', 'restore', 'states', 'set'], description: 'What to do.' },
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      snapshotId: { type: 'string', description: 'Snapshot id for restore.' },
+      overwrite: { type: 'boolean', description: 'For restore: replace the original file (a pre-restore snapshot is taken first); default false.' },
+      status: { type: 'string', enum: UNIT_STATES, description: 'For states: only this review state.' },
+      units: {
+        type: 'array',
+        description: 'For set: paragraph decisions.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            index: { type: 'integer', required: true, description: 'Paragraph number from polish_apply plan.' },
+            status: { type: 'string', required: true, enum: UNIT_STATES, description: 'Decision to record.' },
+            note: { type: 'string', description: 'Why (guard reason, reviewer comment).' },
+          },
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          path: { type: 'string' },
+          exists: { type: 'boolean' },
+          snapshots: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          snapshot: { type: 'object', additionalProperties: true },
+          restoredPath: { type: 'string' },
+          warning: { type: 'string' },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          counts: { type: 'object', additionalProperties: true },
+          applied: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          invalid: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          files: { type: 'array', items: { type: 'string' } },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`VERSIONS ${String(value.action).toUpperCase()}: ${value.error}`])
+        if (value.action === 'list') {
+          return text([
+            `${value.exists ? '' : '（尚无快照）'}${value.path}`,
+            ...value.snapshots.slice(0, 30).map(row => `· ${row.id}  ${new Date(row.at).toLocaleString()}  ${row.rel}  ${(row.bytes / 1024).toFixed(1)}KB  [${row.source}]${row.report?.verdict ? ` guard=${row.report.verdict}` : ''}${row.report?.rewritten !== undefined ? ` 改写 ${row.report.rewritten}` : ''}`),
+            value.snapshots.length > 30 ? `… ${value.snapshots.length - 30} 条未列出` : '',
+          ])
+        }
+        if (value.action === 'save') {
+          return text([`已存快照 ${value.snapshot?.id ?? ''}（${((value.snapshot?.bytes ?? 0) / 1024).toFixed(1)}KB）`, value.snapshot?.report?.verdict ? `守卫 ${value.snapshot.report.verdict}` : '', value.error ?? ''])
+        }
+        if (value.action === 'restore') {
+          return text([
+            `已恢复 ${value.file ?? ''} → 快照 ${value.snapshotId}`,
+            value.warning ? `→ ${value.warning}` : '原件已覆盖（覆盖前的当前内容已自动存为新快照）。',
+            `路径：${value.restoredPath}`,
+          ])
+        }
+        if (value.action === 'set') {
+          return text([
+            `段落状态已更新：${value.applied.map(row => `${row.index}→${STATE_LABELS[row.status] ?? row.status}`).join(' ') || '无变更'}`,
+            ...(value.invalid ?? []).map(row => `✗ 段 ${row.index}: ${row.reason}`),
+            `看板：待审核 ${value.counts.pending} / 已采纳 ${value.counts.adopted} / 已驳回 ${value.counts.rejected} / 待重写 ${value.counts.rewrite}`,
+          ])
+        }
+        return text([
+          `${value.file ?? '(全部)'} 审核看板 · 共 ${value.rows.length} 段`,
+          `待审核 ${value.counts.pending} · 已采纳 ${value.counts.adopted} · 已驳回 ${value.counts.rejected} · 待重写 ${value.counts.rewrite}`,
+          ...value.rows.slice(0, 50).map(row => `[${row.index}] ${STATE_LABELS[row.status] ?? row.status}${row.note ? ` · ${row.note}` : ''} · ${new Date(row.at).toLocaleTimeString()}`),
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'list')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { action, error: where.error }
+      const rel = String(args?.file ?? '').trim()
+      if (action === 'save' || action === 'restore' || action === 'states' || action === 'set') {
+        if (rel.length === 0) return { action, error: '这些操作需要 file' }
+        const located = insideWorkspace(where.cwd, rel)
+        if (located.error !== undefined) return { action, error: located.error }
+      }
+      if (action === 'save') {
+        const source = await loadSource(ctx, { file: rel }, exec, 'VERSIONS')
+        if (source.error !== undefined) return { action, error: source.error }
+        const out = await snapshotFile(where.cwd, rel, source.raw, { source: 'manual' })
+        return out.ok
+          ? { action, snapshot: { ...out.row, rel }, path: out.path, restoredPath: rel }
+          : { action, error: out.error }
+      }
+      if (action === 'restore') {
+        const id = String(args?.snapshotId ?? '')
+        if (id.length === 0) return { action, error: 'restore 需要 snapshotId（先用 action=list 查看）' }
+        const out = await restoreSnapshot(where.cwd, rel, id, { overwrite: args?.overwrite === true })
+        return out.ok
+          ? { action, file: rel, snapshotId: id, restoredPath: out.path, ...(out.warning ? { warning: out.warning } : {}), ...(out.snapshot ? { snapshot: out.snapshot } : {}) }
+          : { action, error: out.error }
+      }
+      if (action === 'set') {
+        const out = await setUnitStates(where.cwd, rel, args?.units ?? [])
+        return {
+          action, file: rel, path: VERSIONS_RELATIVE, applied: out.applied, invalid: out.invalid, counts: out.counts,
+          ...(out.error ? { error: out.error } : {}),
+        }
+      }
+      const loaded = await loadVersions(where.cwd)
+      if (action === 'list') {
+        const rows = listSnapshots(loaded.doc, rel.length > 0 ? rel : undefined)
+        return { action, path: loaded.path, exists: loaded.exists, snapshots: rows, files: Object.keys(loaded.doc.files), rows: [], counts: {} }
+      }
+      if (rel.length === 0) return { action, error: 'states 需要 file' }
+      const board = reviewSummary(loaded.doc, rel)
+      const rows = args?.status ? board.rows.filter(row => row.status === args.status) : board.rows
+      return {
+        action, file: rel, path: loaded.path, exists: loaded.exists,
+        rows: rows.map(row => ({ index: row.index, status: row.status, at: row.at, ...(row.note ? { note: row.note } : {}), ...(row.snapshotId ? { snapshotId: row.snapshotId } : {}) })),
+        counts: board.counts, snapshots: [],
+      }
+    },
+  }
+}
+
+/** Score a manuscript against a competition rubric. */
+function rubricTool(config, ctx) {
+  return {
+    name: 'polish_rubric',
+    description: 'Scan a math-modelling or research paper against a scoring-point template (cumcm 国赛 / mcm 美赛 / generic) and output the missing-item to-do list: 模型假设是否可核验、是否有灵敏度分析、稳健性检验、误差分析、优缺点两侧、参考文献条数、图表与公式密度、摘要是否含具体指标。Each block reports present/partial, the line it was found on, the evidence sentence, and what a grader would mark down. Read-only: it never adds content on the author’s behalf.',
+    parameters: {
+      text: { type: 'string', description: 'Paper text to audit (use file for a whole document).' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      template: { type: 'string', enum: RUBRIC_IDS, description: 'Scoring profile; default cumcm.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      withMath: { type: 'boolean', description: 'Fold the maths statics into the to-do list; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          score: { type: 'integer' },
+          template: { type: 'string' },
+          templateLabel: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          blocks: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          missing: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          todos: { type: 'array', items: { type: 'string' } },
+          stats: { type: 'object', additionalProperties: true },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`RUBRIC: ${value.error}`])
+        return text([
+          `${value.score}/100 · ${value.templateLabel} · ${value.source}`,
+          `章节 ${value.stats.headings} · 公式 ${value.stats.formulas} · 图表引用 ${value.stats.figures} · 文献 ${value.stats.references} · 字数 ${value.stats.words}`,
+          ...value.blocks.map(row => `${row.present ? '✓' : row.partial ? '△' : '✗'} ${row.label}（${row.weight}分）${row.line ? ` 行${row.line}` : ''}${row.items ? ` ×${row.items}` : ''}${row.checks.length ? ` → ${row.checks.join('；')}` : ''}`),
+          value.todos.length > 0 ? `待补 ${value.todos.length} 项：` : '评分点齐备。',
+          ...value.todos.slice(0, 14).map(line => `  - ${line}`),
+          value.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'RUBRIC')
+      if (loaded.error !== undefined) return { error: loaded.error, score: 0, blocks: [], missing: [], todos: [], stats: {}, template: args?.template ?? 'cumcm', templateLabel: '', source: '', note: '' }
+      const math = args?.withMath === false ? undefined : inspectMath(loaded.raw, { format: loaded.format })
+      const out = auditRubric(loaded.raw, { template: args?.template, format: loaded.format, ...(math ? { mathReport: math } : {}) })
+      record('rubric', { source: loaded.source, score: out.score, template: out.template, missing: out.missing.length })
+      return { ...out, source: loaded.source, format: loaded.format }
+    },
+  }
+}
+
+/** Cross-reference integrity tool. */
+function refsTool(config, ctx) {
+  return {
+    name: 'polish_refs',
+    description: 'Check every cross-reference in a manuscript: figure/table/equation numbering gaps, references to labels that do not exist, duplicate or never-cited labels, figures without a caption, \cite keys missing from the bibliography, bibitems nobody cites, broken reference numbering, and Markdown image paths that are not in the workspace. Lists positions only — nothing is rewritten, because a wrong renumber can silently change what a claim points at.',
+    parameters: {
+      text: { type: 'string', description: 'Source text (use file for a whole document).' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      checkImages: { type: 'boolean', description: 'Verify Markdown image paths against the workspace listing; default true when file is given.' },
+      checkUnused: { type: 'boolean', description: 'Also report labels and bibitems that are never referenced; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          verdict: { type: 'string', enum: ['clean', 'warn', 'risk'] },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          inventory: { type: 'object', additionalProperties: true },
+          kinds: { type: 'array', items: { type: 'string' } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`REFS: ${value.error}`])
+        const s = value.stats ?? {}
+        return text([
+          `${value.verdict.toUpperCase()} — ${value.note}`,
+          `${value.source} (${value.format}) · 标签 ${s.labels}/被引 ${s.referenced} · 图 ${s.figures} 表 ${s.tables} 题注 ${s.captions} · 编号公式 ${s.equations} · 文献 ${s.bibitems}/被引 ${s.cited} · 图片 ${s.images}（缺失 ${s.imagesMissing}）`,
+          ...value.findings.map(row => `${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} ${row.where} [${row.kind}] ${row.target ? `${row.target} ` : ''}${row.detail} → ${row.fix}`),
+          value.findings.length > 25 ? `… ${value.findings.length - 25} 条未列出` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'REFS')
+      if (loaded.error !== undefined) return { verdict: 'clean', error: loaded.error, stats: {}, findings: [], inventory: {}, kinds: REF_KINDS, omitted: 0, note: '', source: '', format: loaded.format ?? 'tex' }
+      let files
+      const rel = String(args?.file ?? '').trim()
+      if (args?.checkImages !== false && rel.length > 0) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd !== undefined) files = await listWorkspaceFiles(where.cwd)
+      }
+      const out = checkRefs(loaded.raw, { format: loaded.format, checkUnused: args?.checkUnused !== false, ...(files === undefined ? {} : { files }) })
+      record('refs', { source: loaded.source, verdict: out.verdict, findings: out.findings.length, high: out.stats.high })
+      return { ...out, source: loaded.source, format: loaded.format, kinds: REF_KINDS }
+    },
+  }
+}
+
+/** AI-trace assessment tool. */
+function traceTool(config, ctx) {
+  return {
+    name: 'polish_trace',
+    description: 'Estimate how templated the prose looks and highlight the exact sentences that carry the fingerprint: connector-opened runs, uniform sentence length, model-favourite vocabulary (delve/leverage/seamless/具有重要意义/随着…不断发展), three-item parallel structures, repeated openers and repeated phrases, and evaluative sentences with no numbers. Returns a 0-100 risk score, per-sentence risk, and hotspot positions. It deliberately does not rewrite: the fix for AI flavour is a human who knows the field.',
+    parameters: {
+      text: { type: 'string', description: 'Passage to assess (use file for a whole document).' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      limit: { type: 'integer', description: 'Hotspots to return; default 40.' },
+      threshold: { type: 'integer', description: 'Per-sentence risk that counts as a hotspot; default 6.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          score: { type: 'integer' },
+          verdict: { type: 'string', enum: ['low', 'medium', 'high'] },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          signals: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          sentences: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          hotspots: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`TRACE: ${value.error}`])
+        const s = value.stats ?? {}
+        return text([
+          `${String(value.score).padStart(3, ' ')}? — AI 痕迹 ${value.score}/100（${value.verdict}）· ${value.source}`,
+          `句 ${s.sentences} · 高风险 ${s.risky}（${Math.round((s.riskyRatio ?? 0) * 100)}%）· 句长均匀度 ${s.lengthCV} · 平均 ${s.avgWords} · 重复句首 ${s.repeatedOpeners} · 重复短语 ${s.repeatedPhrases}`,
+          ...(value.signals ?? []).slice(0, 8).map(row => `· 词库命中 ${row.label} ×${row.count}`),
+          ...(value.hotspots ?? []).slice(0, 18).map(row => `  ⚑ 行 ${row.line} 句 ${row.index} [${row.risk}] ${row.flags.join('/')} | ${row.text.slice(0, 80)}`),
+          value.omitted > 0 ? `… ${value.omitted} 处未列出` : '',
+          value.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'TRACE')
+      if (loaded.error !== undefined) return { score: 0, verdict: 'low', error: loaded.error, stats: {}, signals: [], sentences: [], hotspots: [], omitted: 0, note: '', source: '', format: loaded.format ?? 'tex' }
+      const out = traceScore(loaded.raw, { limit: args?.limit, threshold: args?.threshold })
+      record('trace', { source: loaded.source, score: out.score, risky: out.stats.risky })
+      return { ...out, source: loaded.source, format: loaded.format }
+    },
+  }
+}
+
+/** Human-voice measurement, fix list, zero-token de-AI pass and cloud rewrite. */
+function humanizeTool(config, ctx) {
+  const schema = {
+    type: 'object', additionalProperties: false,
+    properties: {
+      action: { type: 'string' },
+      ok: { type: 'boolean' },
+      score: { type: 'integer' },
+      verdict: { type: 'string' },
+      residual: { type: 'integer' },
+      aiFlavour: { type: 'integer' },
+      evidence: { type: 'integer' },
+      source: { type: 'string' },
+      format: { type: 'string' },
+      features: { type: 'object', additionalProperties: true },
+      rhythm: { type: 'object', additionalProperties: true },
+      stance: { type: 'object', additionalProperties: true },
+      trace: { type: 'object', additionalProperties: true },
+      rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      note: { type: 'string' },
+      items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      counts: { type: 'object', additionalProperties: true },
+      summary: { type: 'string' },
+      omitted: { type: 'integer' },
+      text: { type: 'string' },
+      changed: { type: 'boolean' },
+      strength: { type: 'string' },
+      edits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      skipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      scoreBefore: { type: 'integer' },
+      scoreAfter: { type: 'integer' },
+      delta: { type: 'integer' },
+      verdictBefore: { type: 'string' },
+      verdictAfter: { type: 'string' },
+      residualAfter: { type: 'integer' },
+      aiFlavourBefore: { type: 'integer' },
+      aiFlavourAfter: { type: 'integer' },
+      burstinessBefore: { type: 'number' },
+      burstinessAfter: { type: 'number' },
+      remaining: { type: 'object', additionalProperties: true },
+      cloud: { type: 'string' },
+      cloudError: { type: 'string' },
+      guard: { type: 'object', additionalProperties: true },
+      routes: { type: 'array', items: { type: 'string' } },
+      path: { type: 'string' },
+      error: { type: 'string' },
+    },
+  }
+  const empty = (message) => ({
+    ok: false, action: '', score: 0, verdict: '', residual: 0, aiFlavour: 0, evidence: 0,
+    source: '', format: '', features: {}, items: [], counts: {}, omitted: 0, summary: '',
+    text: '', changed: false, strength: '', edits: [], skipped: [],
+    scoreBefore: 0, scoreAfter: 0, delta: 0, verdictBefore: '', verdictAfter: '',
+    residualAfter: 0, aiFlavourBefore: 0, aiFlavourAfter: 0, burstinessBefore: 0, burstinessAfter: 0,
+    remaining: {}, cloud: '', guard: {}, routes: [], path: '', note: '', error: message,
+  })
+
+  return {
+    name: 'polish_humanize',
+    description: 'Make the manuscript read like a person wrote it. Measures six human-voice dimensions a reviewer actually notices — sentence-length burstiness, opening variety, evidence anchoring, dictionary clichés, stance calibration (unhedged absolutes and hedge soup alike), paragraph symmetry — and scores 人味 0–100. Actions: assess (numbers only), prescribe (an ordered fix list with the exact move per line), deai (a deterministic zero-token rewrite that only strips framing clichés, compresses nominalisations and swaps model-favourite words; every edit is re-checked and rolled back if it disturbs a number, citation, formula or locked phrase), rewrite (deai first, then a cloud pass pointed at the remaining prescriptions, guard-gated, falls back to the local text if the cloud fails). Boilerplate that needs a fact to replace it is never auto-deleted: it is listed for the author.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['assess', 'prescribe', 'deai', 'rewrite'], description: 'What to do.' },
+      text: { type: 'string', description: 'Passage (use file for a whole document).' },
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      preset: { type: 'string', enum: PRESET_IDS, description: `Venue preset for thresholds and guard policy; default "${config.preset ?? 'general'}".` },
+      strength: { type: 'string', enum: ['light', 'standard', 'strong'], description: 'deai/rewrite eagerness: light strips framing only, strong opens the whole dictionary. Default standard.' },
+      limit: { type: 'integer', description: 'Prescription items or edits to return; default 24 / 400.' },
+      write: { type: 'boolean', description: 'For deai/rewrite: write a sibling .humanized file. The original is never touched.' },
+      threshold: { type: 'integer', description: 'Per-sentence risk that counts as a hotspot; default 6.' },
+    },
+    output: {
+      schema,
+      render: (_args, value) => {
+        if (value.error !== undefined && value.error !== '') return text([`HUMANIZE: ${value.error}`])
+        const f = value.features ?? {}
+        const head = `${String(value.score).padStart(3, ' ')}? — 人味 ${value.score}/100（${value.verdict}）· AI 味 ${value.aiFlavour} · 残留套话 ${value.residual} · ${value.source}`
+        if (value.action === 'assess' || value.action === 'rewrite' && value.text === '') {
+          return text([
+            head,
+            `节奏 CV ${f.burstiness?.cv}（目标 0.5–0.9，${f.burstiness?.verdict}）· 句首多样 ${f.openers?.diversity}（${f.openers?.verdict}）· 证据句占比 ${Math.round((f.evidence?.ratio ?? 0) * 100)}%（${f.evidence?.verdict}）`,
+            `词表痕迹 ${f.cliches?.hits} 处（${f.cliches?.verdict}）· 空转评价 ${f.tells?.count} 处（${f.tells?.verdict}）· 段落形状 ${f.structure?.verdict}（句数标准差 ${f.structure?.sd}）`,
+            `立场：无据强断言 ${f.stance?.unhedged} · 限定堆叠 ${f.stance?.overHedged}（${f.stance?.verdict}）`,
+            value.note,
+          ])
+        }
+        if (value.action === 'prescribe') {
+          const rank = { high: '‼', medium: '⚠', low: '·' }
+          return text([
+            head,
+            value.summary,
+            ...(value.items ?? []).map((item, index) => `  ${index + 1}. ${rank[item.severity] ?? '·'} [${item.kind}] ${item.where} ${item.issue}\n     → ${item.move}｜${item.suggestion}`),
+            value.omitted > 0 ? `… 另有 ${value.omitted} 条未列出（提高 limit）` : '',
+          ])
+        }
+        const lines = [
+          head,
+          `${value.strength} 本地改写：改动 ${value.edits.length} 处 · 安全校验跳过 ${value.skipped.length} 处 · 人味 ${value.scoreBefore} → ${value.scoreAfter}（${value.delta >= 0 ? '+' : ''}${value.delta}）· 判定 ${value.verdictBefore} → ${value.verdictAfter}`,
+          ...(value.edits ?? []).slice(0, 24).map(edit => `  ✓ L${edit.line} [${edit.kind}] ${edit.from} → ${edit.to}   (${edit.why})`),
+          ...(value.skipped ?? []).slice(0, 8).map(skip => `  ✗ 跳过 [${skip.kind}] ${skip.from}：${skip.reason}`),
+          value.edits.length > 24 ? `… 另有 ${value.edits.length - 24} 处改动` : '',
+        ]
+        if (value.action === 'rewrite') {
+          lines.push(`云端：${value.cloud}${value.routes?.length ? ` · 采纳 ${(value.routes ?? []).join(' → ')}` : ''}${value.guard?.verdict ? ` · 守卫 ${value.guard.verdict}（保留率 ${value.guard.retention === undefined ? '—' : `${Math.round(value.guard.retention * 100)}%`}${(value.guard.reasons ?? []).length ? ` · ${value.guard.reasons.join('/')}` : ''}）` : ''}${value.cloudError ? ` · 云端未采纳：${value.cloudError}` : ''}`)
+        }
+        if (value.path !== '') lines.push(`已写出 ${value.path}（原件未改动）`)
+        const left = value.remaining?.items ?? []
+        if (left.length > 0) lines.push(`仍需人工处理：${left.map(item => item.kind).join('、')}`)
+        lines.push(value.note)
+        return text(lines)
+      },
+    },
+    async execute(args, exec) {
+      const action = ['assess', 'prescribe', 'deai', 'rewrite'].includes(args?.action) ? args.action : 'assess'
+      const eff = withPreset(config, args?.preset)
+      // A workspace is only needed for the per-project guard rules. Inline text in a
+      // session that never opened a file must still be measurable and de-AI-able.
+      const bound = await withWorkspaceRules(ctx, eff, exec)
+      const loaded = await loadSource(ctx, args, exec, 'HUMANIZE')
+      if (loaded.error !== undefined) return empty(loaded.error)
+      const format = loaded.format ?? 'tex'
+      const guard = bound.cfg?.guard ?? eff.guard ?? {}
+      const base = {
+        action,
+        ok: true,
+        source: loaded.source || '(inline)',
+        format,
+        strength: args?.strength ?? 'standard',
+        error: '',
+        cloud: '',
+        cloudError: '',
+        path: '',
+        text: '',
+        changed: false,
+        edits: [],
+        skipped: [],
+        scoreBefore: 0,
+        scoreAfter: 0,
+        delta: 0,
+        verdictBefore: '',
+        verdictAfter: '',
+        residualAfter: 0,
+        aiFlavourBefore: 0,
+        aiFlavourAfter: 0,
+        burstinessBefore: 0,
+        burstinessAfter: 0,
+        remaining: {},
+        guard: {},
+        routes: [],
+      }
+
+      if (action === 'assess' || action === 'prescribe') {
+        const report = assess(loaded.raw, { threshold: args?.threshold })
+        record('humanize', { action, score: report.score, verdict: report.verdict })
+        if (action === 'assess') {
+          return {
+            ...base,
+            score: report.score,
+            verdict: report.verdict,
+            residual: report.residual,
+            aiFlavour: report.aiFlavour,
+            evidence: report.evidence,
+            features: report.features,
+            rhythm: report.rhythm,
+            stance: report.stance,
+            trace: report.trace,
+            note: report.note,
+          }
+        }
+        const plan = prescribe(loaded.raw, { limit: args?.limit, threshold: args?.threshold })
+        return {
+          ...base,
+          score: plan.score,
+          verdict: plan.verdict,
+          residual: report.residual,
+          aiFlavour: plan.aiFlavour,
+          features: report.features,
+          items: plan.items,
+          counts: plan.counts,
+          omitted: plan.omitted,
+          summary: plan.summary,
+          note: report.note,
+        }
+      }
+
+      const local = deai(loaded.raw, {
+        format,
+        strength: args?.strength,
+        protectedPhrases: guard.protectedPhrases ?? [],
+        ...(args?.limit === undefined ? {} : { limit: args.limit }),
+      })
+      let final = local
+      let cloudNote = ''
+      let cloudError = ''
+      let cloudGuard = {}
+      let cloudRoutes = []
+
+      if (action === 'rewrite') {
+        const prescription = (local.remaining.items ?? [])
+          .slice(0, 10)
+          .map(item => `${item.kind}：${item.issue}（改法：${item.move}）`)
+          .join('；')
+        try {
+          const cloudMode = (local.gptScoreAfter ?? 0) >= 40 ? 'degpt' : 'native'
+          const cloud = await cloudRewrite(ctx.llm, {
+            text: local.text,
+            mode: cloudMode,
+            target: 'auto',
+            format,
+            chunk: true,
+            unitKind: 'abstract_conclusion',
+            keepTerms: guard.protectedPhrases ?? [],
+            note: `让这段更像真人写的：长短句交错、句首别重复、删掉空转评价并换成可核对的说法、无数据的程度词补上数值或删除。绝对不要改动任何数字、公式、引文键、术语与结论强度，不要新增内容。${prescription.length > 0 ? `已知问题：${prescription}` : ''}`,
+          }, bound.cfg, exec?.signal)
+          if (cloud.status === 'ok' || cloud.status === 'partial') {
+            const body = String(cloud.best ?? '')
+            const outcome = guardUnit(local.text, body, format, {
+              minRetention: guard.minRetention,
+              maxChangeRatio: eff.maxChangeRatio ?? guard.maxChangeRatio,
+              protectedPhrases: guard.protectedPhrases ?? [],
+              forbidden: bound.cfg.forbidden ?? [],
+              formulaIsolation: guard.formulaIsolation,
+            })
+            if (hardReasons(outcome.reasons ?? []).length === 0 && outcome.verdict !== 'fail') {
+              final = { ...local, text: body }
+              cloudGuard = {
+                verdict: outcome.verdict,
+                retention: outcome.retention,
+                changeRatio: outcome.changeRatio,
+                reasons: (outcome.reasons ?? []).map(row => row.kind).filter(Boolean),
+              }
+              cloudRoutes = (cloud.routes ?? []).filter(Boolean)
+              cloudNote = '云端在本地打底上继续改了节奏与空转评价'
+            } else {
+              cloudError = `云端结果未过守卫（${(outcome.reasons ?? []).join('/')}），已回落到本地版本`
+            }
+          } else {
+            // Say why the cloud text was refused, not merely that it was.
+            const notes = (cloud.guardNotes ?? []).map(row => row.kind).filter(Boolean)
+            const tried = (cloud.routes ?? []).join('、')
+            cloudError = `云端结果被守卫拒绝${notes.length > 0 ? `（${[...new Set(notes)].join('、')}）` : `（${cloud.error ?? cloud.status}）`}${tried.length > 0 ? `，已尝试 ${tried}` : ''}，保留本地版本`
+            cloudRoutes = cloud.routes ?? []
+          }
+        } catch (error) {
+          cloudError = `云端不可用，已回落到本地：${String(error?.message ?? error)}`
+        }
+      }
+
+      const after = action === 'rewrite' ? assess(final.text, { threshold: args?.threshold }) : null
+      const scoreAfter = after === null ? final.scoreAfter : after.score
+      const verdictAfter = after === null ? final.verdictAfter : after.verdict
+      let path = ''
+      if (args?.write === true && final.changed) {
+        if (bound.cwd === undefined) {
+          cloudError = `${cloudError}${cloudError === '' ? '' : ' / '}本会话还没有工作区，改写结果只返回文本`
+        } else {
+        const where = bound.cwd
+        const extension = loaded.source.match(/\.[^.]*$/)
+        const target = `${loaded.source.replace(/\.[^.]*$/, '')}.humanized${extension ? extension[0] : '.txt'}`
+        const out = await writeText(join(where, target), final.text)
+        if (out.ok) path = target
+        else cloudError = `${cloudError}${cloudError === '' ? '' : ' / '}改写结果写入失败：${out.error}`
+        }
+      }
+      record('humanize', { action, score: final.scoreAfter, verdict: verdictAfter })
+      // The closing sentence must quote the measured end state, not the local stage's
+      // own summary — otherwise the header and the note report two different scores.
+      const note = action !== 'rewrite'
+        ? final.note
+        : `本地打底 ${final.edits.length} 处${final.skipped.length > 0 ? `（${final.skipped.length} 处可能伤及事实已跳过）` : ''}${cloudNote ? '，云端继续改节奏与空转评价' : '，云端结果未采纳'}：人味 ${final.scoreBefore} → ${scoreAfter}，判定 ${final.verdictBefore} → ${verdictAfter}${after !== null && after.residual > 0 ? `；仍有 ${after.residual} 处要人来改，删词替代不了` : '；机器痕迹已清'}`
+
+      return {
+        ...base,
+        score: scoreAfter,
+        verdict: verdictAfter,
+        residual: after === null ? final.residualAfter : after.residual,
+        aiFlavour: after === null ? final.aiFlavourAfter : after.aiFlavour,
+        features: after?.features ?? {},
+        text: final.text,
+        changed: final.changed,
+        edits: final.edits,
+        skipped: final.skipped,
+        scoreBefore: final.scoreBefore,
+        scoreAfter,
+        delta: scoreAfter - final.scoreBefore,
+        verdictBefore: final.verdictBefore,
+        verdictAfter,
+        residualAfter: final.residualAfter,
+        aiFlavourBefore: final.aiFlavourBefore,
+        aiFlavourAfter: final.aiFlavourAfter,
+        burstinessBefore: final.burstinessBefore,
+        burstinessAfter: after?.features?.burstiness?.cv ?? final.burstinessAfter,
+        remaining: final.remaining,
+        cloud: action === 'rewrite' ? (cloudNote || '未采纳云端结果') : '',
+        cloudError,
+        guard: cloudGuard,
+        routes: cloudRoutes,
+        path,
+        note,
+      }
+    },
+  }
+}
+
+/** Recursively list workspace-relative file paths, bounded. */
+async function listWorkspaceFiles(cwd) {
+  const out = []
+  const queue = [cwd]
+  let visited = 0
+  while (queue.length > 0 && out.length < 4000 && visited < 600) {
+    const dir = queue.pop()
+    visited += 1
+    let entries = []
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
+      const full = dir + sep + entry.name
+      if (entry.isDirectory()) queue.push(full)
+      else if (entry.isFile()) out.push(relative(cwd, full).split(sep).join('/'))
+      if (out.length >= 4000) break
+    }
+  }
+  return out
+}
+
+/** GPT-syntax fingerprint: detect, prescribe, or repair the model's sentence construction. */
+function gptTool(config, ctx) {
+  const schema = {
+    type: 'object', additionalProperties: false,
+    properties: {
+      action: { type: 'string' },
+      ok: { type: 'boolean' },
+      source: { type: 'string' },
+      format: { type: 'string' },
+      score: { type: 'integer' },
+      verdict: { type: 'string' },
+      density: { type: 'number' },
+      families: { type: 'object', additionalProperties: true },
+      openingScore: { type: 'integer' },
+      signals: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      omitted: { type: 'integer' },
+      stats: { type: 'object', additionalProperties: true },
+      items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      counts: { type: 'object', additionalProperties: true },
+      safeAutoCount: { type: 'integer' },
+      summary: { type: 'string' },
+      text: { type: 'string' },
+      changed: { type: 'boolean' },
+      edits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      skipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      scoreBefore: { type: 'integer' },
+      scoreAfter: { type: 'integer' },
+      delta: { type: 'integer' },
+      verdictBefore: { type: 'string' },
+      verdictAfter: { type: 'string' },
+      densityBefore: { type: 'number' },
+      densityAfter: { type: 'number' },
+      remaining: { type: 'object', additionalProperties: true },
+      note: { type: 'string' },
+      path: { type: 'string' },
+      error: { type: 'string' },
+    },
+  }
+  return {
+    name: 'polish_gpt',
+    description: 'Target the reason a GPT-written paper “does not read like a person”, which is sentence CONSTRUCTION, not vocabulary. detect scores the model’s structural tells — em-dash parentheticals, “not just X but Y”, “not only … but also”, A/B-and-C tricolons, “, thereby underscoring …” participle tails, rhetorical self-answers, “plays a pivotal role”, “a testament to”, “in the realm of”, “By leveraging X, we …”, uniform sentence length — with per-sentence rows and density. prescribe turns each hit into an ordered structural fix (the rewrite move, never silently applied). repair is a deterministic zero-token pass that only performs provably safe edits (em-dash → comma, tautology pairs, empty sentence-initial framing), re-checking every change so a number, citation, formula or locked phrase can never move, and rolling the edit back if it would. Use this when the user says the English “sounds like ChatGPT wrote it” — run detect, repair the free wins, then hand the remaining structural prescriptions to polish_rewrite (mode native) or to the author.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['detect', 'prescribe', 'repair'], description: 'detect = score + rows; prescribe = structural fix list; repair = safe deterministic pass.' },
+      text: { type: 'string', description: 'Passage (use file for a whole document).' },
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      limit: { type: 'integer', description: 'Rows / prescriptions / edits to return; default 40-200.' },
+      write: { type: 'boolean', description: 'For repair: write a sibling .degpt file. The original is never touched.' },
+    },
+    output: {
+      schema,
+      render: (_args, value) => {
+        if (value.error !== undefined && value.error !== '') return text([`GPT: ${value.error}`])
+        const st = value.stats ?? {}
+        const head = `${String(value.score).padStart(3, ' ')}? — GPT 句式 ${value.score}/100（${value.verdict}）· 密度 ${value.density}/句 · ${value.source ?? ''}`
+        if (value.action === 'detect') {
+          const fam = value.families ?? {}
+          return text([
+            head,
+            `句 ${st.sentences} · 命中 ${st.hits} · 构造类型 ${st.distinctConstructs} · 破折号 ${st.emDashes} · 句长CV ${st.lengthCV} · 高风险句 ${st.heavy}`,
+            (fam.marketing || fam.academic)
+              ? `营销腔 ${fam.marketing?.hits ?? 0} 处（${fam.marketing?.constructs ?? 0} 类）｜学术腔 ${fam.academic?.hits ?? 0} 处（${fam.academic?.per100 ?? 0}/100 句${fam.academic?.cluster ? ' · 共现签名 ⚑' : ''}）${(value.openingScore != null && value.openingScore !== value.score) ? ` · 开篇/摘要分 ${value.openingScore}` : ''}`
+              : '',
+            ...(value.signals ?? []).slice(0, 12).map(s => `  · [${s.lang}] ${s.label} ×${s.count}（权 ${s.weight}）— ${s.move}`),
+            (value.rows ?? []).filter(r => r.risk >= 6).slice(0, 10).map(r => `  ⚑ 行 ${r.line} 句 ${r.index} [${r.risk}] ${r.flags.join('/')} | ${r.excerpt}`),
+            value.omitted > 0 ? `… 另有 ${value.omitted} 行未列出` : '',
+            value.note,
+          ])
+        }
+        if (value.action === 'prescribe') {
+          const rank = { high: '‼', medium: '⚠', low: '·' }
+          return text([
+            head,
+            value.summary,
+            ...(value.items ?? []).map((item, i) => `  ${i + 1}. ${rank[item.severity] ?? '·'} [${item.label}] ×${item.count}\n     → ${item.move}｜${item.why}${(item.examples ?? []).length ? `\n     例：${item.examples.join(' ‖ ')}` : ''}`),
+            value.omitted > 0 ? `… 另有 ${value.omitted} 类未列出` : '',
+          ])
+        }
+        // repair
+        return text([
+          head,
+          `本地结构改写：改动 ${value.edits.length} 处 · 跳过 ${value.skipped.length} 处可能伤及事实 · 句式分 ${value.scoreBefore} → ${value.scoreAfter}（${value.delta >= 0 ? '+' : ''}${value.delta}）· 判定 ${value.verdictBefore} → ${value.verdictAfter}`,
+          ...(value.edits ?? []).slice(0, 24).map(e => `  ✓ [${e.kind}] ${e.from} → ${e.to}   (${e.why})`),
+          ...(value.skipped ?? []).slice(0, 6).map(s => `  ✗ 跳过 ${s.from}：${s.reason}`),
+          value.path !== '' && value.path !== undefined ? `已写出 ${value.path}（原件未改动）` : '',
+          (value.remaining?.items ?? []).length > 0 ? `仍需结构改写：${(value.remaining.items ?? []).map(i => i.label).join('、')}` : '',
+          value.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = ['detect', 'prescribe', 'repair'].includes(args?.action) ? args.action : 'detect'
+      const loaded = await loadSource(ctx, args, exec, 'GPT')
+      if (loaded.error !== undefined) {
+        return { action, ok: false, score: 0, verdict: '', density: 0, families: {}, openingScore: 0, signals: [], rows: [], omitted: 0, stats: {}, items: [], counts: {}, safeAutoCount: 0, summary: '', text: '', changed: false, edits: [], skipped: [], scoreBefore: 0, scoreAfter: 0, delta: 0, verdictBefore: '', verdictAfter: '', densityBefore: 0, densityAfter: 0, remaining: {}, path: '', note: '', source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'tex', error: loaded.error }
+      }
+      const format = loaded.format ?? 'tex'
+      if (action === 'detect') {
+        const out = gptSignature(loaded.raw, { limit: args?.limit ?? 40 })
+        record('gpt', { action, score: out.score, density: out.density })
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, openingScore: out.openingScore ?? out.score, signals: out.signals, rows: out.rows, omitted: out.omitted, stats: out.stats, note: out.note }
+      }
+      if (action === 'prescribe') {
+        const out = gptPrescribe(loaded.raw, { limit: args?.limit ?? 24 })
+        record('gpt', { action, score: out.score, items: out.items.length })
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, openingScore: out.openingScore ?? out.score, items: out.items, omitted: out.omitted, counts: out.counts, safeAutoCount: out.safeAutoCount, stats: out.stats, summary: out.summary, note: out.note }
+      }
+      // repair
+      const out = deGpt(loaded.raw, { format, limit: args?.limit ?? 200 })
+      let path = ''
+      if (args?.write === true && out.changed && loaded.source && !loaded.source.startsWith('(')) {
+        const extension = loaded.source.match(/\.[^.]*$/)
+        const target = `${loaded.source.replace(/\.[^.]*$/, '')}.degpt${extension ? extension[0] : '.txt'}`
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd !== undefined) {
+          const saved = await writeText(join(where.cwd, target), out.text)
+          if (saved.ok) path = target
+        }
+      }
+      record('gpt', { action, from: out.scoreBefore, to: out.scoreAfter, edits: out.edits.length })
+      return { action, ok: true, error: '', source: loaded.source || '(inline)', format, text: out.text, changed: out.changed, edits: out.edits, skipped: out.skipped, scoreBefore: out.scoreBefore, scoreAfter: out.scoreAfter, delta: out.delta, verdictBefore: out.verdictBefore, verdictAfter: out.verdictAfter, densityBefore: out.densityBefore, densityAfter: out.densityAfter, density: out.densityAfter, remaining: out.remaining, score: out.scoreAfter, verdict: out.verdictAfter, path, note: out.note }
+    },
+  }
+}
+
+/** The roll-up audit report tool. */
+function auditTool(config, ctx, llm) {
+  return {
+    name: 'polish_audit',
+    description: 'Produce the end-of-round report for one manuscript: token spend and per-call cost, cache hit rate and what is holding it, terminology additions/updates/removals and conflicts, maths risks from the static checker, cross-reference integrity, AI-trace score, guard block reasons, the differentiated routing table with degradation events, and the outstanding to-do list. Everything is measured from this plugin instance — no invented numbers. write=true saves it as a Markdown file next to the manuscript without touching it.',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript to scan while reporting (optional).' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      template: { type: 'string', enum: RUBRIC_IDS, description: 'Rubric profile for the scoring-point section; default cumcm.' },
+      includeScans: { type: 'boolean', description: 'Run maths/refs/trace/rubric scanners before reporting; default true when a source is given.' },
+      write: { type: 'boolean', description: 'Save the report as .dsh-paper-polish/audit-<timestamp>.md; default false.' },
+      markdown: { type: 'boolean', description: 'Return the full Markdown text; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          stats: { type: 'object', additionalProperties: true },
+          sections: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          warnings: { type: 'array', items: { type: 'string' } },
+          markdown: { type: 'string' },
+          path: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`AUDIT: ${value.error}`])
+        const s = value.stats ?? {}
+        return text([
+          `AUDIT — ${value.source ?? ''} · 调用 ${s.calls} 次 ${s.tokensIn} in / ${s.tokensOut} out · 缓存命中 ${s.cacheHitRate ?? '—'}% · 改写 ${s.rewritten} 段 · ⚑ ${s.flagged}`,
+          `守卫 pass ${s.guardPass ?? ''}${s.guardFail !== undefined ? ` / fail ${s.guardFail}` : ''} · 数学 ${s.mathVerdict || '—'} · 引用 ${s.refsVerdict || '—'} · 痕迹 ${s.traceScore ?? '—'} · 评分点 ${s.rubricScore ?? '—'} · 写作门 ${s.lintVerdict || '—'}${s.lintFail ? `（FAIL ${s.lintFail}）` : ''} · 待办 ${s.todos}`,
+          ...value.sections.map(section => `## ${section.title}\n${section.lines.map(line => `  ${line}`).join('\n')}`),
+          value.warnings.length > 0 ? `注意：\n${value.warnings.map(line => `  ⚠ ${line}`).join('\n')}` : '',
+          value.path ? `已写出：${value.path}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { ok: false, error: where.error, stats: {}, sections: [], warnings: [] }
+      const rel = String(args?.file ?? '').trim()
+      let loaded = { raw: '', format: args?.format ?? 'tex', source: rel || '(未指定)' }
+      if (rel.length > 0 || String(args?.text ?? '').length > 0) {
+        const found = await loadSource(ctx, args, exec, 'AUDIT')
+        if (found.error !== undefined) return { ok: false, error: found.error, stats: {}, sections: [], warnings: [] }
+        loaded = found
+      }
+      // One measurement path for the report and the panel, so the two can never disagree.
+      const out = await collectRoundAudit(where.cwd, config, {
+        text: loaded.raw,
+        label: loaded.source || rel || '(未指定)',
+        format: loaded.format,
+        ...(args?.template === undefined ? {} : { template: args.template }),
+        runScans: args?.includeScans !== false,
+      })
+      if (out.error !== undefined) return { ok: false, error: out.error, stats: {}, sections: [], warnings: [] }
+      const audit = renderAudit(out.data)
+      reportCache = { cwd: where.cwd, data: out.data, at: Date.now(), error: '' }
+      record('audit', { source: audit.stats.calls, sections: audit.sections.length, warnings: audit.warnings.length, todos: audit.stats.todos })
+      let path = ''
+      if (args?.write === true) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const target = `.dsh-paper-polish/audit-${stamp}.md`
+        const written = await writeText(join(where.cwd, target), audit.markdown)
+        if (written.ok) path = target
+        else return { ok: false, stats: audit.stats, sections: audit.sections, warnings: audit.warnings, markdown: audit.markdown, path: '', error: `报告写入失败：${written.error}` }
+      }
+      return {
+        ok: audit.ok,
+        stats: { ...audit.stats, source: loaded.source || rel || '(未指定)' },
+        sections: audit.sections,
+        warnings: audit.warnings,
+        ...(args?.markdown === false ? {} : { markdown: audit.markdown }),
+        path,
+      }
+    },
+  }
+}
+
+/** Cache inspection and management tool. */
+function cacheTool(config) {
+  return {
+    name: 'polish_cache',
+    description: 'Inspect and manage the plugin’s side-channel result cache: hit rate, entries, bytes, per-namespace split, most-reused keys, plus clear/prune/limits. Repeated prompts on the same paragraph are answered from cache and are not billed, so this is where token savings show up. Never stores manuscript text, only the returned draft per exact prompt fingerprint.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['stats', 'list', 'clear', 'prune', 'configure'], description: 'What to do.' },
+      namespace: { type: 'string', description: 'Limit clear/prune to one lane (call/discover/translate).' },
+      maxEntries: { type: 'integer', description: 'For configure: entry budget (1-5000).' },
+      maxBytes: { type: 'integer', description: 'For configure: byte budget.' },
+      ttlMs: { type: 'integer', description: 'For configure: default lifetime in ms.' },
+      minHits: { type: 'integer', description: 'For prune: keep rows reused at least this many times; default 1.' },
+      maxIdleMs: { type: 'integer', description: 'For prune: drop rows idle longer than this; default 5 min.' },
+      limit: { type: 'integer', description: 'For list: how many rows; default 10.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          cleared: { type: 'integer' },
+          freedBytes: { type: 'integer' },
+          limits: { type: 'object', additionalProperties: true },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`CACHE ${String(value.action).toUpperCase()}: ${value.error}`])
+        const s = value.stats ?? {}
+        const rate = s.hitRate === null || s.hitRate === undefined ? '—' : `${Math.round(s.hitRate * 100)}%`
+        return text([
+          `${value.action}: 查找 ${s.lookups ?? 0} · 命中 ${s.hits ?? 0} · 命中率 ${rate} · 条目 ${s.entries ?? 0}/${s.limits?.maxEntries ?? '—'} · ${((s.bytes ?? 0) / 1024).toFixed(1)}KB · 逐出 ${s.evicted ?? 0} · 过期 ${s.expired ?? 0}`,
+          ...(value.rows ?? []).map(row => `· ${row.namespace} hits ${row.hits} · ${(row.bytes / 1024).toFixed(1)}KB · ${Math.round(row.ageMs / 1000)}s ago`),
+          value.cleared !== undefined ? `清理 ${value.cleared} 条，释放 ${((value.freedBytes ?? 0) / 1024).toFixed(1)}KB` : '',
+        ])
+      },
+    },
+    async execute(args) {
+      const action = String(args?.action ?? 'stats')
+      if (action === 'clear') {
+        const out = cacheClear(args?.namespace)
+        return { action, cleared: out.cleared, stats: cacheStats(), rows: [] }
+      }
+      if (action === 'prune') {
+        const out = cachePrune({ ...(args?.minHits === undefined ? {} : { minHits: Number(args.minHits) }), ...(args?.maxIdleMs === undefined ? {} : { maxIdleMs: Number(args.maxIdleMs) }), ...(args?.namespace === undefined ? {} : { namespace: String(args.namespace) }) })
+        return { action, cleared: out.cleared, freedBytes: out.freedBytes, stats: cacheStats(), rows: [] }
+      }
+      if (action === 'configure') {
+        const limits = cacheConfigure({ ...(args?.maxEntries === undefined ? {} : { maxEntries: args.maxEntries }), ...(args?.maxBytes === undefined ? {} : { maxBytes: args.maxBytes }), ...(args?.ttlMs === undefined ? {} : { defaultTtlMs: args.ttlMs }) })
+        return { action, limits, stats: cacheStats(), rows: [] }
+      }
+      const stats = cacheStats()
+      if (action === 'list') return { action, stats, rows: cacheTop(args?.limit ?? 10).map(row => ({ namespace: row.namespace, hits: row.hits, bytes: row.bytes, ageMs: row.ageMs })) }
+      return { action: 'stats', stats, rows: cacheTop(args?.limit ?? 6).map(row => ({ namespace: row.namespace, hits: row.hits, bytes: row.bytes, ageMs: row.ageMs })) }
+    },
+  }
+}
+
+/** Translation lane: same terminology, separate file, source untouched. */
+function translateTool(config, ctx, llm) {
+  return {
+    name: 'polish_translate',
+    description: 'Translate a manuscript into the other language as an independent lane: 中→en or en→中, paragraph by paragraph, reusing the project glossary so 准确率/accuracy and every other agreed term stay aligned across the two versions. Formulas, numbers, citation keys, labels and code stay byte-identical — the guard refuses any paragraph that changed one. The result is written to a NEW file (paper.en.tex beside paper.tex); the source file is never modified, and the report lists per-paragraph status plus the terminology audit of the translation.',
+    parameters: {
+      file: { type: 'string', description: 'Source manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      target: { type: 'string', enum: ['en', 'zh'], description: 'Target language; auto-detected from the source when omitted.' },
+      maxUnits: { type: 'integer', description: `Paragraphs per call; default ${config.pipelineMaxUnits}.` },
+      models: { type: 'array', items: { type: 'string' }, description: 'Explicit "provider/model" routes for the translation lane.' },
+      branch: { type: 'string', description: 'Glossary branch whose agreed terms the translation must follow; omit for the base table.' },
+      tone: { type: 'string', description: 'Extra register note, e.g. “IEEE conference style”.' },
+      write: { type: 'boolean', description: 'Write the translated copy; default false (preview only).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          source: { type: 'string' },
+          outputPath: { type: 'string' },
+          format: { type: 'string' },
+          target: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          records: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          terms: { type: 'object', additionalProperties: true },
+          remaining: { type: 'integer' },
+          preview: { type: 'string' },
+          error: { type: 'string' },
+          hint: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`TRANSLATE ${String(value.status).toUpperCase()}: ${value.error}`, value.hint ? `→ ${value.hint}` : ''])
+        const s = value.stats ?? {}
+        return text([
+          `${value.status.toUpperCase()} — ${value.source} → ${value.target}（${value.format}）· 段 ${s.units} prose ${s.prose} 处理 ${s.processed} 译成 ${s.translated} 保留 ${s.kept}`,
+          `公式 ${s.formulas} 处逐字保留 · 数值 ${s.numbers} 处守恒 · 术语命中 ${s.termsUsed} 条`,
+          ...(value.records ?? []).slice(0, 30).map(row => `${row.status === 'translated' ? '✓' : '·'} 段 ${row.unit} [${row.status}]${row.detail ? ` ${row.detail}` : ''}`),
+          (value.terms?.violations ?? []).length > 0 ? `术语不一致：${value.terms.violations.map(row => `${row.used}→${row.term}`).join('、')}` : '术语一致。',
+          value.remaining > 0 ? `还有 ${value.remaining} 段未处理：再次调用继续。` : '',
+          value.outputPath ? `输出：${value.outputPath}（原件未改动）` : '(未写入)',
+          value.preview ? `---\n${value.preview}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { status: 'error', error: where.error }
+      const rel = String(args?.file ?? '').trim()
+      let loaded = null
+      if (rel.length > 0) {
+        loaded = await loadSource(ctx, args, exec, 'TRANSLATE')
+      } else {
+        const raw = String(args?.text ?? '')
+        loaded = raw.trim().length === 0 ? { error: '需要 file 或 text' } : { raw, format: args?.format ?? 'txt', source: '(inline)' }
+      }
+      if (loaded.error !== undefined) return { status: 'error', error: loaded.error }
+      const format = detectFormat(rel !== '' ? rel : args?.format)
+      const sourceLang = (() => {
+        const cjk = (loaded.raw.match(/[\u4e00-\u9fff]/g) ?? []).length
+        const latin = (loaded.raw.match(/[A-Za-z]/g) ?? []).length
+        return cjk > latin / 3 ? 'zh' : 'en'
+      })()
+      const target = ['en', 'zh'].includes(args?.target) ? args.target : (sourceLang === 'zh' ? 'en' : 'zh')
+      const units = splitUnits(loaded.raw, format)
+      const editable = units.filter(unit => unit.kind === 'prose' || unit.kind === 'heading')
+      if (editable.length === 0) return { status: 'noop', error: '没有可翻译的正文段', source: loaded.source, format, target, stats: {}, records: [] }
+      const limit = Math.max(1, Math.min(Number(args?.maxUnits) || config.pipelineMaxUnits, editable.length))
+      const queue = editable.slice(0, limit)
+      const { doc: stored } = await loadGlossary(where.cwd)
+      const glossaryDoc = materialise(stored, String(args?.branch ?? 'main'))
+      const records = []
+      const rewrites = []
+      let formulas = 0
+      let numbers = 0
+      let termsUsed = 0
+
+      for (const unit of queue) {
+        const { masked, tokens } = maskInline(unit.text, format)
+        const block = glossaryBlock(glossaryDoc, masked)
+        if (block.keepTerms.length > 0) termsUsed += block.keepTerms.length
+        const result = await cloudRewrite(llm, {
+          text: masked,
+          mode: 'translate',
+          target,
+          format,
+          chunk: false,
+          ...(args?.models !== undefined ? { models: args.models } : {}),
+          ...(block.keepTerms.length > 0 ? { keepTerms: block.keepTerms } : {}),
+          note: [block.block, `Translate faithfully into ${target === 'en' ? 'academic English' : '中文'}; keep every number, unit, citation key, label and formula identical.`, args?.tone ?? ''].filter(Boolean).join('\n'),
+        }, { ...config, guard: { ...config.guard, minRetention: 0.05 } }, exec?.signal)
+
+        const row = { unit: unit.index, status: 'kept', kind: unit.kind }
+        if (result.status === 'ok' || result.status === 'partial') {
+          const restored = restore(result.best ?? '', tokens)
+          if (!restored.ok) {
+            row.status = 'rejected-protected-span'
+            row.detail = `公式/命令不守恒：缺 ${(restored.missing ?? []).length} 多 ${(restored.added ?? []).length}`
+          } else {
+            const outcome = guardUnit(unit.text, restored.text, format, {
+              minRetention: 0.05,
+              maxChangeRatio: 0.98,
+              protectedPhrases: config.guard.protectedPhrases,
+              formulaIsolation: config.guard.formulaIsolation,
+              checkRows: 4,
+            })
+            if (outcome.verdict === 'fail') {
+              row.status = 'rejected-by-guard'
+              row.detail = [...new Set(hardReasons(outcome.reasons).concat(outcome.guard.violations.map(v => ({ kind: v.kind }))).map(r => r.kind))].join(', ')
+            } else {
+              row.status = 'translated'
+              rewrites.push({ index: unit.index, text: restored.text })
+              formulas += extractFormulas(unit.text, format).length
+              numbers += extractNumbers(unit.text).length
+            }
+          }
+        } else {
+          row.status = result.status === 'unavailable' || result.status === 'failed' ? 'cloud-unavailable' : 'skipped'
+          row.detail = result.error ?? result.status
+        }
+        records.push(row)
+      }
+
+      const applied = applyUnits(loaded.raw, format, rewrites)
+      const termAudit = target === 'en' || target === 'zh' ? auditText(applied.text, glossaryDoc) : { violations: [], missing: [] }
+      const outPath = rel.length > 0 ? insertSuffix(rel, `.${target}`) : ''
+      let written = false
+      if (args?.write === true && rewrites.length > 0 && outPath.length > 0) {
+        const out = await writeText(join(where.cwd, outPath), applied.text)
+        if (!out.ok) return { status: 'error', error: `写入 ${outPath} 失败：${out.error}`, source: loaded.source, format, target, stats: {}, records: [] }
+        written = true
+        await snapshotFile(where.cwd, outPath, applied.text, { source: 'translate', report: { translated: rewrites.length, target, formulas } })
+      }
+      record('translate', { source: loaded.source, target, translated: rewrites.length, kept: records.length - rewrites.length, terms: termsUsed })
+      return {
+        status: rewrites.length === 0 ? 'noop' : records.length === queue.length && rewrites.length === queue.length ? 'ok' : 'partial',
+        source: loaded.source,
+        format,
+        target,
+        stats: {
+          units: units.length, prose: editable.length, processed: records.length,
+          translated: rewrites.length, kept: records.length - rewrites.length, formulas, numbers, termsUsed,
+        },
+        records,
+        terms: { violations: termAudit.violations.slice(0, 12), missing: termAudit.missing.slice(0, 12), entries: glossaryDoc.entries.length },
+        remaining: Math.max(0, editable.length - queue.length),
+        outputPath: written ? outPath : '(未写入)',
+        preview: rewrites.slice(0, 4).map(row => `段 ${row.index} → ${row.text.replace(/\s+/g, ' ').slice(0, 160)}`).join('\n'),
+      }
+    },
+  }
+}
+
+/** Add a language marker before the extension: paper.tex → paper.en.tex. */
+function insertSuffix(path, suffix) {
+  const clean = String(path)
+  const dot = clean.lastIndexOf('.')
+  const slash = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'))
+  if (dot <= slash) return `${clean}${suffix}`
+  return `${clean.slice(0, dot)}${suffix}${clean.slice(dot)}`
+}
+
+/** Fold workspace guard rules into a resolved config. */
+async function withWorkspaceRules(ctx, cfg, exec) {
+  const where = await workspaceOf(ctx, exec)
+  if (where.cwd === undefined) return { cfg, rules: null, error: where.error }
+  const loaded = await loadRules(where.cwd)
+  const merged = mergeRules(cfg, loaded.rules)
+  return {
+    cfg: { ...cfg, guard: merged, forbidden: merged.forbiddenKeywords },
+    rules: loaded.rules,
+    merged,
+    cwd: where.cwd,
+    path: loaded.path,
+    exists: loaded.exists,
+  }
+}
+
+/** Custom guard-rule editor (phrases to lock, words to ban, thresholds). */
+function guardTool(config, ctx) {
+  return {
+    name: 'polish_guard',
+    description: 'Read and edit the workspace guard rules — the phrases that must survive every rewrite verbatim (model names, dataset names, defined notation), the words that must never appear in the output (banned clichés, marketing terms, a journal’s forbidden phrasing), plus per-project overrides of the retention floor and formula isolation. Rules persist in .dsh-paper-polish/guard-rules.json and are merged with the profile patch (lists as a union, scalars from this file), so polish_check(strict), polish_apply, polish_rewrite and polish_pipeline all enforce them without repeating them in every prompt. Actions: show, add, drop, set, reset.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['show', 'add', 'drop', 'set', 'reset'], description: 'What to do.' },
+      phrases: { type: 'array', items: { type: 'string' }, description: 'Protected phrases to add or drop (must survive verbatim).' },
+      forbidden: { type: 'array', items: { type: 'string' }, description: 'Banned words to add or drop (must not appear).' },
+      minRetention: { type: 'number', description: 'For set: retention floor override (0-1).' },
+      formulaIsolation: { type: 'boolean', description: 'For set: force formula isolation on or off.' },
+      retry: { type: 'boolean', description: 'For set: whether a failing candidate retries once.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          path: { type: 'string' },
+          exists: { type: 'boolean' },
+          rules: { type: 'object', additionalProperties: true },
+          effective: { type: 'object', additionalProperties: true },
+          added: { type: 'object', additionalProperties: true },
+          removed: { type: 'object', additionalProperties: true },
+          saved: { type: 'boolean' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`GUARD ${String(value.action).toUpperCase()}: ${value.error}`])
+        const r = value.rules ?? {}
+        const e = value.effective ?? {}
+        return text([
+          `${value.exists ? '已存在' : '尚未创建'} ${value.path}`,
+          `锁定短语 ${r.protectedPhrases?.length ?? 0}：${(r.protectedPhrases ?? []).slice(0, 12).join('、') || '（无）'}`,
+          `禁用词 ${r.forbiddenKeywords?.length ?? 0}：${(r.forbiddenKeywords ?? []).slice(0, 12).join('、') || '（无）'}`,
+          `本工作区覆盖：minRetention=${r.minRetention ?? '沿用 patch'} · formulaIsolation=${r.formulaIsolation ?? '沿用 patch'} · retry=${r.retry ?? '沿用 patch'}`,
+          `实际生效：保留率 ≥ ${Math.round((e.minRetention ?? 0) * 100)}%、公式隔离 ${e.formulaIsolation ? '开' : '关'}、锁定 ${e.protectedPhrases?.length ?? 0} 条、禁用 ${e.forbiddenKeywords?.length ?? 0} 条`,
+          value.action === 'add' && value.added ? `新增：${[...value.added.phrases, ...value.added.forbidden].join('、') || '无（已存在或太短）'}` : '',
+          value.action === 'drop' && value.removed ? `删除：${[...value.removed.phrases, ...value.removed.forbidden].join('、') || '无'}` : '',
+          value.action === 'reset' ? '规则已清空，回到 patch 配置。' : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'show')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { action, error: where.error }
+      const loaded = await loadRules(where.cwd)
+      let rules = loaded.rules
+      let added
+      let removed
+      if (action === 'add') {
+        const out = addRules(rules, { phrases: args?.phrases, forbidden: args?.forbidden })
+        rules = setThresholds(out.rules, {
+          ...(args?.minRetention === undefined ? {} : { minRetention: args.minRetention }),
+          ...(args?.formulaIsolation === undefined ? {} : { formulaIsolation: args.formulaIsolation }),
+          ...(args?.retry === undefined ? {} : { retry: args.retry }),
+        })
+        added = out.added
+      } else if (action === 'drop') {
+        const out = dropRules(rules, { phrases: args?.phrases, forbidden: args?.forbidden })
+        rules = out.rules
+        removed = out.removed
+      } else if (action === 'set') {
+        rules = setThresholds(rules, {
+          ...(args?.minRetention === undefined ? {} : { minRetention: args.minRetention }),
+          ...(args?.formulaIsolation === undefined ? {} : { formulaIsolation: args.formulaIsolation }),
+          ...(args?.retry === undefined ? {} : { retry: args.retry }),
+        })
+      } else if (action === 'reset') {
+        rules = setThresholds(rules, { clear: true })
+      }
+      const saved = action === 'show' ? { ok: true, path: loaded.path } : await saveRules(where.cwd, rules)
+      const effective = mergeRules(config, rules)
+      record('guard', { action, phrases: rules.protectedPhrases.length, forbidden: rules.forbiddenKeywords.length, saved: saved.ok })
+      return {
+        action,
+        path: saved.path ?? RULES_RELATIVE,
+        exists: action === 'show' ? loaded.exists : true,
+        rules,
+        effective,
+        ...(added === undefined ? {} : { added }),
+        ...(removed === undefined ? {} : { removed }),
+        saved: saved.ok === true,
+        ...(saved.error === undefined ? {} : { error: saved.error }),
+      }
+    },
+  }
+}
+
+/** Structural template checker. */
+function templateTool(config, ctx) {
+  return {
+    name: 'polish_template',
+    description: 'Validate the manuscript skeleton against a template (cumcm 国赛 / mcm 美赛 / journal IMRaD, or a caller-supplied sequence): required sections present, their relative order against the template, duplicated titles, continuous chapter numbering, missing numbers, skipped heading levels, sections with no real content, and whether the abstract sits at the front. Reports issues with line numbers and a fix note; it never moves or renames a heading. Run it before polish_rubric — structure first, then scoring points.',
+    parameters: {
+      text: { type: 'string', description: 'Source text (use file for a whole document).' },
+      file: { type: 'string', description: 'Path relative to the session working directory.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      template: { type: 'string', enum: TEMPLATE_IDS, description: `Built-in profile; default cumcm. Available: ${Object.values(TEMPLATES).map(row => row.label).join(' / ')}.` },
+      sections: {
+        type: 'array',
+        description: 'Custom expected outline; overrides the built-in profile.',
+        items: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            key: { type: 'string', description: 'Stable id for this slot.' },
+            title: { type: 'string', description: 'Human label.' },
+            patterns: { type: 'array', items: { type: 'string' }, description: 'Regex strings matched against headings.' },
+            required: { type: 'boolean', description: 'Absence is an error; default true.' },
+            first: { type: 'boolean', description: 'Must appear near the top.' },
+          },
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          verdict: { type: 'string', enum: ['pass', 'warn', 'risk', 'empty'] },
+          template: { type: 'string' },
+          templateLabel: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          outline: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          issues: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          missing: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`TEMPLATE: ${value.error}`])
+        return text([
+          `${value.verdict.toUpperCase()} — ${value.templateLabel} · ${value.source}`,
+          `标题 ${value.stats.headings} · 模板槽 ${value.stats.expected} · 命中 ${value.stats.matched} · 模板外 ${value.stats.offTemplate} · 高危 ${value.stats.high}`,
+          ...value.outline.map(row => `[${row.order}] 行${row.line} L${row.level}${row.number ? ` #${row.number}` : ''} ${row.title}${row.templateTitle ? ` → ${row.templateTitle}` : ' → （模板外）'} · ${row.words}字`),
+          ...value.issues.map(row => `${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} ${row.where} [${row.kind}] ${row.detail} → ${row.fix}`),
+          value.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'TEMPLATE')
+      if (loaded.error !== undefined) return { verdict: 'empty', error: loaded.error, stats: {}, outline: [], issues: [], missing: [], template: args?.template ?? 'cumcm', templateLabel: '', source: '', format: loaded.format ?? 'tex', note: '' }
+      const out = checkTemplate(loaded.raw, { template: args?.template, format: loaded.format, ...(Array.isArray(args?.sections) && args.sections.length > 0 ? { sequence: args.sections } : {}) })
+      record('template', { source: loaded.source, verdict: out.verdict, issues: out.issues.length, missing: out.missing.length })
+      return { ...out, source: loaded.source, format: loaded.format }
+    },
+  }
+}
+
+/** Batch polishing queue. */
+function queueTool(config, ctx, llm) {
+  return {
+    name: 'polish_queue',
+    description: 'Queue several manuscripts and let the pipeline work through them in the background instead of blocking the conversation: enqueue files, poll the task list (queued / running / done / failed / cancelled / interrupted, with per-task artifact and token summary), cancel a pending or running task at its next paragraph boundary, and clear finished rows. State persists to .dsh-paper-polish/queue.json so progress survives a restart, and a row left running by a crash is reported as interrupted rather than silently kept. Tasks run one at a time to keep token spend predictable.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'enqueue', 'cancel', 'clear', 'retry'], description: 'What to do.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'For enqueue: manuscript paths relative to the working directory.' },
+      id: { type: 'string', description: 'For cancel/retry: task id.' },
+      mode: { type: 'string', enum: Object.keys(MODES), description: 'For enqueue: rewrite mode per paper.' },
+      target: { type: 'string', enum: ['auto', 'zh', 'en'], description: 'For enqueue: output language.' },
+      preset: { type: 'string', enum: PRESET_IDS, description: 'For enqueue: venue contract.' },
+      maxUnits: { type: 'integer', description: 'For enqueue: paragraph budget per paper.' },
+      maxTasks: { type: 'integer', description: 'Queue depth limit; default 40.' },
+      all: { type: 'boolean', description: 'For clear: also drop queued/running rows.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          action: { type: 'string' },
+          status: { type: 'string' },
+          tasks: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          counts: { type: 'object', additionalProperties: true },
+          progress: { type: 'object', additionalProperties: true },
+          running: { type: 'array', items: { type: 'string' } },
+          queued: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          removed: { type: 'integer' },
+          remaining: { type: 'integer' },
+          error: { type: 'string' },
+          hint: { type: 'string' },
+        },
+      },
+      render: (_args, value) => {
+        if (value.error !== undefined) return text([`QUEUE ${String(value.action).toUpperCase()}: ${value.error}`, value.hint ? `→ ${value.hint}` : ''])
+        const mark = { queued: '·', running: '▶', done: '✓', failed: '✗', cancelled: '⊘', interrupted: '⚠', skipped: '-' }
+        return text([
+          `QUEUE ${value.action} — 共 ${value.progress?.total ?? 0} · 完成 ${value.progress?.finished ?? 0} · 待处理 ${value.progress?.pending ?? 0}`,
+          `计数：${Object.entries(value.counts ?? {}).filter(([, n]) => n > 0).map(([state, n]) => `${state}×${n}`).join(' ') || '（空）'}`,
+          ...(value.tasks ?? []).slice(0, 25).map(row => `${mark[row.status] ?? '·'} ${row.id} ${row.file} [${row.status}]${row.result?.rewritten !== undefined ? ` 改写 ${row.result.rewritten}/${row.result.processed}` : ''}${row.result?.artifacts !== undefined ? ` 产物 ${row.result.artifacts}` : ''}${row.result?.calls !== undefined ? ` ${row.result.calls} 次调用` : ''}${row.error ? ` · ${row.error.slice(0, 80)}` : ''}`),
+          (value.tasks ?? []).length > 25 ? `… ${value.tasks.length - 25} 条未列出` : '',
+          value.queued?.length ? `已入队 ${value.queued.length} 个：${value.queued.map(row => row.file).join('、')}` : '',
+          value.removed !== undefined ? `清理 ${value.removed} 条，余 ${value.remaining}` : '',
+          (value.tasks ?? []).some(row => row.status === 'queued' || row.status === 'running') ? '后台继续推进中，稍后用 action=list 查进度。' : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'list')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) return { action, status: 'error', error: where.error, tasks: [], counts: {}, progress: {} }
+      if (action === 'enqueue') {
+        const eff = withPreset(config, args?.preset)
+        const opts = {
+          ...(args?.mode === undefined ? {} : { mode: args.mode }),
+          ...(args?.target === undefined ? {} : { target: args.target }),
+          ...(args?.maxUnits === undefined ? {} : { maxUnits: args.maxUnits }),
+        }
+        const out = await enqueue({ llm, cwd: where.cwd, cfg: eff }, {
+          files: args?.files ?? [],
+          ...(Object.keys(opts).length > 0 ? { opts } : {}),
+          maxTasks: args?.maxTasks,
+        })
+        record('queue', { action, queued: out.queued?.length ?? 0, error: out.error })
+        const after = await inspectQueue(where.cwd)
+        return {
+          action,
+          status: out.ok ? 'started' : 'error',
+          queued: out.queued ?? [],
+          ...after,
+          ...(out.error === undefined ? {} : { error: out.error, hint: '确认文件在工作区内，或先 list 看现有队列' }),
+        }
+      }
+      if (action === 'cancel') {
+        const out = await cancelTask(where.cwd, String(args?.id ?? ''))
+        record('queue', { action, cancelled: out.ok })
+        if (!out.ok) return { action, status: 'error', error: out.error, tasks: [], counts: {}, progress: {} }
+      }
+      if (action === 'clear') {
+        const out = await clearQueue(where.cwd, { all: args?.all === true })
+        record('queue', { action, removed: out.removed })
+        const view = await inspectQueue(where.cwd)
+        return { action, status: 'ok', removed: out.removed, remaining: out.remaining, ...view }
+      }
+      if (action === 'retry') {
+        const view = await inspectQueue(where.cwd)
+        const task = view.tasks.find(row => row.id === String(args?.id ?? ''))
+        if (task === undefined) return { action, status: 'error', error: `找不到任务 ${args?.id ?? ''}`, ...view }
+        const out = await enqueue({ llm, cwd: where.cwd, cfg: withPreset(config, task.opts?.preset) }, { files: [task.file], ...(task.opts === undefined ? {} : { opts: task.opts }) })
+        record('queue', { action, retried: task.id })
+        return { action, status: out.ok ? 'started' : 'error', queued: out.queued ?? [], ...view, ...(out.error === undefined ? {} : { error: out.error }) }
+      }
+      const view = await inspectQueue(where.cwd)
+      record('queue', { action: 'list', tasks: view.tasks.length })
+      return { action: 'list', status: 'ok', ...view }
+    },
+  }
+}
+
+/**
+ * Measure one round for both the tool and the dashboard panel. Reads the manuscript
+ * from disk (no agent context required), runs the deterministic scanners, and folds
+ * in the live counters. It never calls a model, so the panel can re-run it freely.
+ * @param {string} cwd - workspace root.
+ * @param {object} config - resolved plugin config.
+ * @param {{ file?: string, text?: string, format?: string, template?: string, runScans?: boolean }} [options] - what to measure.
+ * @returns {Promise<{ data?: object, error?: string }>} structured audit or the failure.
+ */
+async function collectRoundAudit(cwd, config, options = {}) {
+  const runScans = options.runScans !== false
+  let loaded = { raw: '', source: '(未指定)', format: 'tex' }
+  if (typeof options.text === 'string' && options.text.length > 0) {
+    const label = options.label ?? '(inline)'
+    loaded = { raw: options.text, source: label, format: options.format ?? detectFormat(label) }
+  } else if (typeof options.file === 'string' && options.file.length > 0) {
+    const abs = resolve(cwd, options.file)
+    if (abs !== cwd && !abs.startsWith(cwd + sep)) return { error: '文件不在工作区内' }
+    try {
+      loaded = { raw: await readFile(abs, 'utf8'), source: options.file, format: options.format ?? detectFormat(options.file) }
+    } catch (error) {
+      return { error: `读取 ${options.file} 失败：${String(error?.message ?? error)}` }
+    }
+  }
+  const scan = runScans && loaded.raw.length > 0
+  const math = scan ? inspectMath(loaded.raw, { format: loaded.format }) : undefined
+  const refsResult = scan ? checkRefs(loaded.raw, { format: loaded.format, files: await listWorkspaceFiles(cwd) }) : undefined
+  const trace = scan ? traceScore(loaded.raw, {}) : undefined
+  const lint = scan ? lintText(loaded.raw, { format: loaded.format }) : undefined
+  const rubric = scan ? auditRubric(loaded.raw, { template: options.template, format: loaded.format, mathReport: math }) : undefined
+  // Human-voice measurement is local and deterministic, so the board and the report can
+  // carry it without spending a token.
+  const voice = scan ? assess(loaded.raw, {}) : undefined
+  const glossaryDoc = (await loadGlossary(cwd)).doc
+  const violations = loaded.raw.length > 0 ? auditText(loaded.raw, glossaryDoc).violations.length : 0
+  const rulesFile = (await loadRules(cwd)).rules
+  // Show what is actually enforced, not the raw file: the patch floor and the
+  // profile's protected-phrase list are part of the effective rule set.
+  const rules = mergeRules(config, rulesFile)
+  const spend = spendNow()
+  const data = collectAudit({
+    source: loaded.source,
+    format: loaded.format,
+    template: rubric?.template ?? options.template ?? config.preset,
+    spend,
+    cache: cacheStats(),
+    cacheTop: cacheTop(6),
+    totals: totals(),
+    jobs: recent(),
+    // The audit contract wants the preset table and the decision log as separate fields.
+    // Passing routingLog() here made the board render log rows as if they were presets.
+    routing: { table: routingTable(config), labels: UNIT_LABELS, log: routingLog() },
+    fallbacks: fallbackLog(),
+    terms: termLog(),
+    guards: guardStats(),
+    rules,
+    glossary: { entries: glossaryDoc.entries.length, conflicts: findConflicts(glossaryDoc).length, violations },
+    ...(math === undefined ? {} : { math }),
+    ...(refsResult === undefined ? {} : { refs: refsResult }),
+    ...(trace === undefined ? {} : { trace }),
+    ...(lint === undefined ? {} : { lint }),
+    ...(rubric === undefined ? {} : { rubric }),
+    ...(voice === undefined ? {} : { humanize: voice }),
+    durationMs: spend.ms > 0 ? spend.ms : undefined,
+  })
+  return { data }
+}
+
+/** Last audit snapshot, so the dashboard does not re-scan on every poll. */
+let reportCache = { cwd: '', data: null, at: 0, error: '' }
+
+/** Reuse the snapshot for this long before re-measuring. */
+const REPORT_TTL_MS = 45_000
+
+/** Re-measure this often while the queue still has work in flight. */
+const REPORT_LIVE_TTL_MS = 3_000
+
+/** Queue signature at the last dashboard poll, so a status change re-measures at once. */
+let lastQueueSig = ''
+
+/**
+ * Get the panel's audit snapshot, refreshing it when stale.
+ * @param {string} cwd - workspace root.
+ * @param {object} config - resolved plugin config.
+ * @param {{ force?: boolean, file?: string, ttl?: number }} [options] - bypass the cache, name a manuscript, shorten the stale window.
+ * @returns {Promise<{ data: object|null, generatedAt: string, ageMs: number, fromCache: boolean, nextRefreshMs: number, error?: string }>} the snapshot.
+ */
+async function panelReport(cwd, config, options = {}) {
+  const ttl = Number.isFinite(options.ttl) && options.ttl > 0 ? options.ttl : REPORT_TTL_MS
+  const ageMs = Date.now() - reportCache.at
+  if (!options.force && reportCache.cwd === cwd && reportCache.data !== null && ageMs < ttl) {
+    return {
+      data: reportCache.data,
+      generatedAt: reportCache.data.generatedAt ?? '',
+      ageMs,
+      fromCache: true,
+      nextRefreshMs: Math.max(0, ttl - ageMs),
+      ...(reportCache.error === '' ? {} : { error: reportCache.error }),
+    }
+  }
+  const file = options.file ?? lastSource() ?? ''
+  const out = await collectRoundAudit(cwd, config, { ...(file.length > 0 ? { file } : {}) })
+  reportCache = { cwd, data: out.data ?? null, at: Date.now(), error: out.error ?? '' }
+  return {
+    data: out.data ?? null,
+    generatedAt: out.data?.generatedAt ?? '',
+    ageMs: 0,
+    fromCache: false,
+    nextRefreshMs: ttl,
+    ...(out.error === undefined ? {} : { error: out.error }),
+  }
+}
+
+/**
+ * Answer the plugin's own dashboard requests (same-origin, local GUI only).
+ * Read-only status plus cache invalidation: no manuscript content is served and
+ * no state a user has not already produced is touched.
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config.
+ * @returns {(req: object, res: object) => Promise<void>} the handler.
+ */
+function dashboardHandler(ctx, config) {
+  return async (req, res) => {
+    const path = String(req.url ?? '').split('?')[0].replace(/\/+$/, '')
+    const method = String(req.method ?? 'GET').toUpperCase()
+    if (method === 'GET' && path === '/paper-polish/api/dashboard') {
+      let cloud
+      try {
+        cloud = await cloudStatus(ctx.llm, config, false)
+      } catch (error) {
+        cloud = { providers: [], models: [], selected: [], error: String(error?.message ?? error) }
+      }
+      const cwd = lastWorkspace()
+      let rules = null
+      let effective = null
+      let queue = null
+      let report = null
+      if (cwd !== undefined) {
+        try {
+          rules = (await loadRules(cwd)).rules
+          effective = mergeRules(config, rules)
+          const view = await inspectQueue(cwd)
+          queue = { counts: view.counts, running: view.running, progress: view.progress, tasks: view.tasks.slice(0, 12) }
+        } catch {
+          // the panel still reports everything that did load
+        }
+        // A queue status change re-measures at once; while work is in flight the stale
+        // window shrinks so paragraph progress reaches the board within seconds.
+        const active = (queue?.running ?? []).length > 0 || (queue?.counts?.queued ?? 0) > 0
+        const sig = (queue?.tasks ?? []).map(task => `${task.id}:${task.status}`).join('|')
+        const changed = sig !== lastQueueSig
+        lastQueueSig = sig
+        // A queue in flight names its own manuscript, so the board measures what is
+        // actually being polished even in a fresh session that never opened a file.
+        const hint = lastSource()
+          ?? (queue?.tasks ?? []).find(task => task.status === 'running')?.file
+          ?? (queue?.tasks ?? []).find(task => typeof task.file === 'string' && task.file.length > 0)?.file
+        try {
+          const snap = await panelReport(cwd, config, {
+            ttl: active ? REPORT_LIVE_TTL_MS : REPORT_TTL_MS,
+            force: changed,
+            ...(typeof hint === 'string' && hint.length > 0 ? { file: hint } : {}),
+          })
+          report = { ...snap, live: active }
+        } catch {
+          report = null
+        }
+      }
+      writeJson(res, 200, {
+        ok: true,
+        preset: config.preset,
+        presetLabel: config.presetLabel,
+        styleNote: config.styleNote,
+        thresholds: {
+          maxSentenceWords: config.maxSentenceWords,
+          maxSentenceChars: config.maxSentenceChars,
+          maxChangeRatio: config.maxChangeRatio,
+          minRetention: config.guard.minRetention,
+        },
+        guard: {
+          minRetention: config.guard.minRetention,
+          formulaIsolation: config.guard.formulaIsolation,
+          retry: config.guard.retry,
+          protectedPhrases: config.guard.protectedPhrases,
+        },
+        routing: {
+          table: routingTable(config),
+          labels: UNIT_LABELS,
+          log: routingLog(),
+        },
+        fallbacks: fallbackLog(),
+        cache: cacheStats(),
+        cacheTop: cacheTop(5).map(row => ({ namespace: row.namespace, hits: row.hits, bytes: row.bytes, ageMs: row.ageMs })),
+        guards: guardStats(),
+        terms: termLog().slice(0, 6),
+        workspace: cwd ?? null,
+        rules,
+        effective,
+        queue,
+        report,
+        cloud,
+        jobs: recent(),
+        totals: totals(),
+      })
+      return
+    }
+    if (method === 'POST' && path === '/paper-polish/api/refresh') {
+      forgetCatalog()
+      writeJson(res, 200, { ok: true })
+      return
+    }
+    if (method === 'POST' && path === '/paper-polish/api/reset') {
+      reset()
+      writeJson(res, 200, { ok: true })
+      return
+    }
+    if (method === 'POST' && path === '/paper-polish/api/cache-clear') {
+      const cleared = cacheClear()
+      forgetCatalog()
+      writeJson(res, 200, { ok: true, cleared: cleared.cleared })
+      return
+    }
+    if (method === 'POST' && path === '/paper-polish/api/report') {
+      const target = lastWorkspace()
+      if (target === undefined) {
+        writeJson(res, 400, { ok: false, error: '本实例还没有工作区：先在对话里跑一次 polish_pipeline、polish_apply 或 polish_audit' })
+        return
+      }
+      try {
+        const body = await readJsonBody(req)
+        const file = typeof body?.file === 'string' && body.file.length > 0 ? body.file : undefined
+        const out = await panelReport(target, config, { force: true, ...(file === undefined ? {} : { file }) })
+        if (out.error !== undefined) {
+          writeJson(res, 400, { ok: false, error: out.error })
+          return
+        }
+        writeJson(res, 200, { ok: true, generatedAt: out.generatedAt, data: out.data })
+      } catch (error) {
+        writeJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+      }
+      return
+    }
+    if (method === 'POST' && path === '/paper-polish/api/rules') {
+      const target = lastWorkspace()
+      if (target === undefined) {
+        writeJson(res, 400, { ok: false, error: '本实例还没有工作区：先在对话里跑一次 polish_guard 或 polish_apply' })
+        return
+      }
+      try {
+        const body = await readJsonBody(req)
+        const loaded = await loadRules(target)
+        let rules = loaded.rules
+        if (body.reset === true) rules = setThresholds(rules, { clear: true })
+        if (body.add !== undefined) rules = addRules(rules, body.add).rules
+        if (body.drop !== undefined) rules = dropRules(rules, body.drop).rules
+        if (body.set !== undefined) rules = setThresholds(rules, body.set)
+        const saved = await saveRules(target, rules)
+        writeJson(res, saved.ok ? 200 : 500, {
+          ok: saved.ok, rules, path: saved.path, effective: mergeRules(config, rules),
+          ...(saved.error === undefined ? {} : { error: saved.error }),
+        })
+      } catch (error) {
+        writeJson(res, 400, { ok: false, error: String(error?.message ?? error) })
+      }
+      return
+    }
+    writeJson(res, 404, { ok: false, error: 'unknown paper-polish api method' })
+  }
+}
+
+/** JSON response helper. */
+function writeJson(res, status, body) {  const payload = JSON.stringify(body)
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(payload)
+}
+
+/** Read a bounded JSON request body from the plugin's own same-origin route. */
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    if (typeof req.on !== 'function') {
+      resolve({})
+      return
+    }
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > 65_536) {
+        reject(new Error('请求体过大（>64KB）'))
+        req.destroy?.()
+        return
+      }
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+    })
+    req.on('end', () => {
+      if (chunks.length === 0) {
+        resolve({})
+        return
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        resolve(parsed !== null && typeof parsed === 'object' ? parsed : {})
+      } catch (error) {
+        reject(new Error(`请求体不是合法 JSON：${String(error?.message ?? error)}`))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** Pull every \caption{…} body out of a LaTeX source, brace-matched. */
+function captionBodies(text) {
+  const out = []
+  const s = String(text ?? '')
+  for (let i = s.indexOf('\\caption'); i >= 0; i = s.indexOf('\\caption', i + 1)) {
+    let j = i + '\\caption'.length
+    while (j < s.length && /\s/.test(s[j])) j += 1
+    if (s[j] !== '{') continue
+    let depth = 0
+    const start = j
+    for (; j < s.length; j += 1) {
+      if (s[j] === '{') depth += 1
+      else if (s[j] === '}') { depth -= 1; if (depth === 0) break }
+    }
+    out.push(s.slice(start + 1, j))
+    i = j
+  }
+  return out
+}
+
+/** Deterministic pre-delivery writing lint (zero-token, offline, read-only). */
+function lintTool(config, ctx) {
+  return {
+    name: 'polish_lint',
+    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection; tex/typ enable LaTeX-escape checks.' },
+      gptLimit: { type: 'integer', description: 'Cap on GPT rows fed to gptSignature; default 45.' },
+      hedgingLimit: { type: 'integer', description: 'Allowed un-backed strong claims before a hedge soft-signal fires; default 2.' },
+      limit: { type: 'integer', description: 'Max findings returned; default 80.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          lang: { type: 'string', enum: ['en', 'zh', 'mixed', 'unknown'] },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              severity: { type: 'string', enum: ['fail', 'warn', 'info'] },
+              line: { type: 'integer' },
+              excerpt: { type: 'string' },
+              message: { type: 'string' },
+              fix: { type: 'string' },
+            },
+          } },
+          omitted: { type: 'integer' },
+          todos: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_a, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`LINT: ${v.error}`])
+        const st = v.stats ?? {}
+        const f = st.findings ?? {}
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN', fail: '‼ FAIL' }[v.verdict] ?? v.verdict
+        const mark = { fail: '‼', warn: '⚠', info: '·' }
+        return text([
+          `${badge} — 写作 lint（${v.lang}）· ${v.source ?? ''}`,
+          `句 ${st.sentences ?? 0} · 词 ${st.words ?? 0} · FAIL ${f.fail ?? 0} / WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
+          `LaTeX未转义 ${st.latexUnescaped ?? 0} · 全角混拉丁 ${st.fullwidthInLatin ?? 0} · 双空格 ${st.doubleSpace ?? 0} · 引用粘连 ${st.citationGlue ?? 0} · 无数据强断 ${st.hedgeNoData ?? 0} · GPT句式 ${st.gptScore ?? 0}${st.readingGrade !== undefined ? ` · 可读年级 ${st.readingGrade}` : ''}`,
+          ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
+          v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
+          (v.todos ?? []).length ? `修复清单（FAIL）:\n${v.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '无需强制修复。',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'LINT')
+      if (loaded.error !== undefined) {
+        return {
+          ok: false, verdict: 'pass', lang: 'unknown', stats: {}, findings: [], todos: [],
+          note: '', source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'tex', error: loaded.error,
+        }
+      }
+      const format = loaded.format ?? 'tex'
+      const out = lintText(loaded.raw, {
+        format,
+        gptLimit: args?.gptLimit ?? 45,
+        hedgingLimit: Number.isFinite(Number(args?.hedgingLimit)) ? Math.max(0, Math.floor(Number(args.hedgingLimit))) : 2,
+        limit: args?.limit ?? 80,
+      })
+      return { ...out, source: loaded.source || '(inline)', format, error: '' }
+    },
+  }
+}
+
+/** Figure/table caption drafting (cloud) + deterministic linting. */
+function captionTool(config, ctx, llm) {
+  return {
+    name: 'polish_caption',
+    description: 'Draft and check LaTeX figure/table captions. action=draft builds a top-conference caption prompt (bold \\textbf{Short Title} lead, 2–4 sentences: what it shows, the takeaway with the number, how to read axes/units/legend, present tense, <80 words for a figure / <60 for a table, (a)(b) subfigure walkthrough, \\cite/\\ref/\\label keys untouched, numbers and units byte-identical, no Markdown bold), sends it through the cloud lane, then lints the result. action=lint only runs the mechanical checks — on args.caption, args.text, or every \\caption{} found in the file. Verdict is fail (Markdown bold/heading/list, empty) > warn (past tense, hollow phrasing, over the cap, missing bold title) > pass (only info: undefined acronyms, table columns/units unexplained, a lone (a), no self-reference). Nothing is written to disk; the original manuscript is never modified.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['draft', 'lint'], description: 'draft = ask a model then lint; lint = mechanical check only.' },
+      kind: { type: 'string', enum: ['figure', 'table'], description: 'Caption kind; decides the word cap (80 / 60). Default figure.' },
+      file: { type: 'string', description: 'LaTeX source to read (for lint: its \\caption{} blocks are all checked).' },
+      text: { type: 'string', description: 'Inline caption text, or the source excerpt draft must stay faithful to.' },
+      caption: { type: 'string', description: 'For lint: the exact caption string to check (wins over text/file).' },
+      subject: { type: 'string', description: 'What the figure/table is about.' },
+      method: { type: 'string', description: 'Method/dataset the artifact comes from.' },
+      xLabel: { type: 'string', description: 'X-axis meaning.' },
+      yLabel: { type: 'string', description: 'Y-axis meaning.' },
+      units: { type: 'string', description: 'Units, or for a table the per-column meaning+unit list.' },
+      keyNumbers: { type: 'array', items: { type: 'string' }, description: 'Numbers that must appear verbatim.' },
+      takeaways: { type: 'array', items: { type: 'string' }, description: 'Conclusions the caption must state.' },
+      subfigures: { type: 'array', items: { type: 'string' }, description: 'Panels in order → (a) … (b) …' },
+      definedAcronyms: { type: 'array', items: { type: 'string' }, description: 'Acronyms already defined elsewhere in the paper; anything else is listed as info.' },
+      maxWords: { type: 'integer', description: 'Override the length cap (default 80 figure / 60 table).' },
+      lang: { type: 'string', enum: ['en', 'zh'], description: 'Caption language; LaTeX markup stays LaTeX either way.' },
+      styleNote: { type: 'string', description: 'Venue contract to obey in wording.' },
+      models: { type: 'array', items: { type: 'string' }, description: 'Explicit "provider/model" routes for draft.' },
+      variants: { type: 'integer', description: 'Routes to try for draft (1-4); default 2.' },
+      format: { type: 'string', description: 'Override format detection for the loaded file.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          status: { type: 'string' },
+          action: { type: 'string' },
+          kind: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          verdict: { type: 'string' },
+          ok: { type: 'boolean' },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          captions: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          caption: { type: 'string' },
+          shortTitle: { type: 'string' },
+          label: { type: 'string' },
+          howToRead: { type: 'string' },
+          prompt: { type: 'object', additionalProperties: true },
+          routes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          attempts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          warning: { type: 'string' },
+          error: { type: 'string' },
+          hint: { type: 'string' },
+        },
+      },
+      render: (_args, value) => text([
+        value.error !== undefined && value.error !== '' ? `CAPTION ${String(value.status).toUpperCase()}: ${value.error}` : '',
+        (value.error === undefined || value.error === '') ? [
+          `CAPTION ${String(value.status).toUpperCase()} · ${value.action} · ${value.kind} · ${value.source ?? '(inline)'}`,
+          value.verdict !== undefined ? `verdict=${value.verdict.toUpperCase()} · ${value.stats?.words ?? 0}/${value.stats?.maxWords ?? '-'} words · 加粗标题 ${value.stats?.hasBoldTitle ? 'yes' : 'no'} · 时态 ${JSON.stringify(value.stats?.tenseIssues ?? [])} · 未定义缩写 ${JSON.stringify(value.stats?.undefinedAcronyms ?? [])}` : '',
+          ...(value.findings ?? []).map(f => `${f.severity === 'fail' ? '✗' : f.severity === 'warn' ? '!' : '·'} [${f.severity}] ${f.id}: ${f.message}${f.fix ? ` → ${f.fix}` : ''}`),
+          value.caption ? `---\n${value.caption}` : '',
+          (value.routes ?? []).length > 0 ? `routes: ${value.routes.map(r => `${r.provider}/${r.model}`).join(', ')}` : '',
+          (value.attempts ?? []).length > 0 ? `attempts: ${value.attempts.map(a => `${a.route}=${a.verdict ?? a.error}`).join(', ')}` : '',
+          (value.captions ?? []).length > 0 ? `\\caption blocks: ${value.captions.map(c => `#${c.index}=${c.verdict}`).join(' ')}` : '',
+          value.label ? `建议 \\label{${value.label}} · 短标题 ${value.shortTitle ?? '-'}` : '',
+          value.warning ? `⚠ ${value.warning}` : '',
+          value.hint ? `→ ${value.hint}` : '',
+        ].filter(Boolean).join('\n') : '',
+      ]),
+    },
+    async execute(args, exec) {
+      const kind = args?.kind === 'table' ? 'table' : 'figure'
+      const defined = Array.isArray(args?.definedAcronyms) ? args.definedAcronyms : []
+      const lintOpts = { kind, ...(args?.maxWords ? { maxWords: args.maxWords } : {}), definedAcronyms: defined }
+      const loaded = await loadSource(ctx, args, exec, 'CAPTION')
+      const base = { action: String(args?.action ?? 'lint'), kind, source: loaded.source ?? '(inline)', format: loaded.format ?? 'txt' }
+      if (loaded.error !== undefined && String(args?.caption ?? args?.text ?? '').trim().length === 0) {
+        return { ...base, status: 'error', ok: false, error: loaded.error, findings: [], stats: {} }
+      }
+      const raw = loaded.raw ?? ''
+
+      if (args?.action !== 'draft') {
+        const one = String(args?.caption ?? args?.text ?? '')
+        if (one.trim().length > 0) {
+          const out = lintCaption(one, lintOpts)
+          return { ...base, action: 'lint', status: 'ok', ...out }
+        }
+        const bodies = captionBodies(raw)
+        if (bodies.length === 0) {
+          return { ...base, action: 'lint', status: 'empty', ok: false, verdict: 'warn',
+            stats: { words: 0, maxWords: lintOpts.maxWords ?? CAPTION_MAX_WORDS[kind] }, findings: [],
+            error: '没有找到 \\caption{}，且未提供 caption/text', hint: '传 file=.tex 批量检查，或直接给 caption="…"。' }
+        }
+        const rows = bodies.map((body, index) => { const r = lintCaption(body, lintOpts); return { index: index + 1, text: body.slice(0, 240), verdict: r.verdict, ok: r.ok, stats: r.stats, findings: r.findings } })
+        const worst = rows.some(r => r.verdict === 'fail') ? 'fail' : rows.some(r => r.verdict === 'warn') ? 'warn' : 'pass'
+        const first = rows[0] ?? { stats: {}, findings: [] }
+        return { ...base, action: 'lint', status: 'ok', ok: worst === 'pass', verdict: worst,
+          stats: { ...first.stats, blocks: rows.length }, findings: rows.flatMap(r => r.findings.map(f => ({ ...f, caption: r.index }))), captions: rows }
+      }
+
+      const pair = captionPrompt({
+        kind, subject: args?.subject, method: args?.method, xLabel: args?.xLabel, yLabel: args?.yLabel,
+        units: args?.units, keyNumbers: args?.keyNumbers, takeaways: args?.takeaways, subfigures: args?.subfigures,
+        lang: args?.lang, styleNote: args?.styleNote ?? config.styleNote ?? '',
+      })
+      const promptOut = { system: pair.system, user: pair.user }
+      if (llm == null || typeof selectRoutes !== 'function') {
+        const out = lintCaption(String(args?.caption ?? args?.text ?? ''), lintOpts)
+        return { ...base, action: 'draft', status: 'degraded', ...out, prompt: promptOut,
+          warning: '无可用 llm 服务：只返回提示词与（若有）题注自检。', hint: '把 prompt.user 交给模型，再 action=lint 复查输出。' }
+      }
+      const picked = await selectRoutes(llm, {
+        models: Array.isArray(args?.models) ? args.models.filter(Boolean) : [],
+        count: Math.max(1, Math.min(4, Number(args?.variants ?? config.cloud?.variants ?? 2) || 1)),
+        refresh: Array.isArray(args?.models) && args.models.length > 0,
+      }).catch(() => ({ chosen: [], rejected: ['路由发现失败'] }))
+      if (picked.chosen.length === 0) {
+        const out = lintCaption(String(args?.caption ?? args?.text ?? ''), lintOpts)
+        return { ...base, action: 'draft', status: 'unavailable', ...out, prompt: promptOut,
+          warning: `没有可用模型路由${(picked.rejected ?? []).length ? `：${picked.rejected.join('；')}` : ''}。`,
+          hint: '用 polish_models 看已注册 provider，或传 models=["provider/model"]。' }
+      }
+      const messages = buildCaptionMessages(pair, String(args?.text ?? raw ?? ''))
+      const attempts = []
+      let best = null
+      for (const route of picked.chosen) {
+        try {
+          const reply = await callModel(llm, {
+            provider: route.provider, model: route.model,
+            system: messages[0].content, user: messages[1].content,
+            maxTokens: 512, ...(exec?.signal ? { signal: exec.signal } : {}),
+          })
+          const parsed = parseJsonObject(reply.text)
+          const value = parsed.value ?? {}
+          const body = typeof value.caption === 'string' ? value.caption : reply.text
+          const lint = lintCaption(body, lintOpts)
+          attempts.push({ route: `${route.provider}/${route.model}`, verdict: lint.verdict, words: lint.stats.words })
+          const candidate = {
+            caption: body,
+            ...(typeof value.shortTitle === 'string' && value.shortTitle ? { shortTitle: value.shortTitle } : {}),
+            ...(typeof value.label === 'string' && value.label ? { label: value.label } : {}),
+            ...(typeof value.howToRead === 'string' && value.howToRead ? { howToRead: value.howToRead } : {}),
+            ...lint,
+          }
+          const rank = { pass: 2, warn: 1, fail: 0 }[lint.verdict] ?? 0
+          if (best === null || rank > best.rank) best = { rank, route: `${route.provider}/${route.model}`, candidate }
+          if (rank === 2) break
+        } catch (error) {
+          attempts.push({ route: `${route.provider}/${route.model}`, error: String(error?.message ?? error).slice(0, 200) })
+        }
+      }
+      if (best === null) {
+        return { ...base, action: 'draft', status: 'error', ok: false, verdict: 'fail', stats: {}, findings: [],
+          prompt: promptOut, routes: picked.chosen.map(r => ({ provider: r.provider, model: r.model })), attempts,
+          error: '所有路由都没返回可用题注', hint: '看 attempts 里的错误；或改用 action=lint 自检已有题注。' }
+      }
+      const c = best.candidate
+      return {
+        ...base, action: 'draft', status: 'ok',
+        ok: c.ok, verdict: c.verdict, stats: c.stats, findings: c.findings,
+        caption: c.caption,
+        ...(c.shortTitle ? { shortTitle: c.shortTitle } : {}),
+        ...(c.label ? { label: c.label } : {}),
+        ...(c.howToRead ? { howToRead: c.howToRead } : {}),
+        prompt: promptOut,
+        routes: picked.chosen.map(r => ({ provider: r.provider, model: r.model })),
+        attempts,
+        ...(c.verdict === 'pass' ? {} : { warning: `题注自检为 ${c.verdict.toUpperCase()}：按 findings 让模型重写，或手工改后再 action=lint。` }),
+      }
+    },
+  }
+}
+
+/**
+ * Register tools, the always-on loop section, and the on-demand skill.
+ * @param {object} ctx - Cordis host context.
+ * @param {object} [config] - bundle row config (the patch layer wins over defaults).
+ */
+export function apply(ctx, config) {
+  const cfg = resolveConfig(config)
+
+  ctx.effect(() => ctx.tools.register(withSanitize(scanTool(cfg, ctx))), 'paper-polish: polish_scan tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(checkTool(cfg, ctx))), 'paper-polish: polish_check tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(vocabTool())), 'paper-polish: polish_vocab tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(modelsTool(cfg, ctx.llm))), 'paper-polish: polish_models tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(rewriteTool(cfg, ctx.llm, ctx))), 'paper-polish: polish_rewrite tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(reviewTool(cfg, ctx.llm))), 'paper-polish: polish_review tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(glossaryTool(cfg, ctx))), 'paper-polish: polish_glossary tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(applyTool(cfg, ctx))), 'paper-polish: polish_apply tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(pipelineTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_pipeline tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(mathTool(cfg, ctx))), 'paper-polish: polish_math tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(diffTool(cfg, ctx))), 'paper-polish: polish_diff tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(versionsTool(cfg, ctx))), 'paper-polish: polish_versions tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(rubricTool(cfg, ctx))), 'paper-polish: polish_rubric tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(refsTool(cfg, ctx))), 'paper-polish: polish_refs tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(traceTool(cfg, ctx))), 'paper-polish: polish_trace tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(humanizeTool(cfg, ctx))), 'paper-polish: polish_humanize tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(gptTool(cfg, ctx))), 'paper-polish: polish_gpt tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(translateTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_translate tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(auditTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_audit tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(cacheTool(cfg))), 'paper-polish: polish_cache tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(guardTool(cfg, ctx))), 'paper-polish: polish_guard tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(templateTool(cfg, ctx))), 'paper-polish: polish_template tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(queueTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_queue tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(lintTool(cfg, ctx))), 'paper-polish: polish_lint tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(captionTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_caption tool')
+
+  if (cfg.guidance) {
+    ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')
+  }
+  if (cfg.skill) {
+    ctx.effect(() => ctx.skills.register(polishSkill()), 'paper-polish: skill')
+  }
+
+  // Optional: profiles without a web server still get every tool above.
+  const web = ctx.get?.('webServer')
+  if (web !== undefined) {
+    ctx.effect(() => web.register({ kind: 'prefix', path: '/paper-polish/api', handler: dashboardHandler(ctx, cfg) }),
+      'paper-polish: dashboard api')
+  }
+}

@@ -1,0 +1,123 @@
+/**
+ * Deterministic writing-lint tests. Run with `node test/lint.mjs`.
+ *
+ * lib/lint.js is a zero-token pre-delivery gate: it must find the mechanical hard
+ * faults (unescaped LaTeX, full-width punctuation in Latin prose, stray spacing,
+ * citation drift, strong claims with no number, GPT-structure, dense English) and
+ * must NEVER fire inside math or on correct Chinese punctuation. These tests pin
+ * both halves of that contract plus JSON-losslessness.
+ */
+
+import { lintText } from '../lib/lint.js'
+
+let passed = 0
+let failed = 0
+function ok(name, condition, detail) {
+  if (condition) { passed += 1; console.log(`ok   ${name}`) }
+  else { failed += 1; console.log(`FAIL ${name}${detail === undefined ? '' : ` :: ${detail}`}`) }
+}
+function lossless(value, name) {
+  ok(`${name} round-trips`, JSON.stringify(JSON.parse(JSON.stringify(value))) === JSON.stringify(value),
+    JSON.stringify(value).slice(0, 200))
+}
+const ids = (r) => new Set(r.findings.map(f => f.id))
+
+// ---------------------------------------------------------------- 1. messy tex
+const MESSY = [
+  '\\documentclass{article}',
+  '\\begin{document}',
+  'The model， outperforms the prior baseline。 We stored user_name = admin and saw a  gain of 90 % overall.',
+  'Earlier models[12] improved significantly, which is better than chance.',
+  '\\end{document}',
+].join('\n')
+const messy = lintText(MESSY, { format: 'tex' })
+lossless(messy, 'messy')
+ok('messy verdict is at least warn', ['warn', 'fail'].includes(messy.verdict), messy.verdict)
+const mids = ids(messy)
+for (const want of ['latex_percent', 'latex_underscore', 'fullwidth_in_latin', 'double_space', 'citation_glue', 'hedge_no_data']) {
+  ok(`messy detects ${want}`, mids.has(want), [...mids].join(','))
+}
+ok('messy fail findings listed in todos', messy.todos.length >= 1 && messy.stats.findings.fail >= 1, JSON.stringify(messy.todos))
+ok('messy stats carry the counters',
+  messy.stats.latexUnescaped >= 2 && messy.stats.fullwidthInLatin >= 1 && messy.stats.doubleSpace >= 1
+  && messy.stats.citationGlue >= 1 && messy.stats.hedgeNoData >= 1,
+  JSON.stringify(messy.stats))
+ok('findings sorted fail->warn->info', (() => {
+  const rank = { fail: 0, warn: 1, info: 2 }
+  return messy.findings.every((f, i) => i === 0 || rank[messy.findings[i - 1].severity] <= rank[f.severity])
+})())
+ok('findings carry a line number', messy.findings.every(f => Number.isInteger(f.line) && f.line >= 0))
+
+// ---------------------------------------------------------------- 2. clean pass
+const CLEAN = 'We tested an adaptive tutoring model on three courses (n=412 students). Accuracy rose from 61.2 to 74.8 over the spring term, with the largest gains on problems students had already failed twice. Two courses showed no measurable change, so we think the baseline was already near the task ceiling. Teachers reported that feedback arrived too late to use mid-semester, so scoring moved to a weekly cadence. That cut the reporting lag from 19 days to 4.'
+const clean = lintText(CLEAN, { format: 'txt' })
+lossless(clean, 'clean')
+ok('clean prose passes', clean.verdict === 'pass', `${clean.verdict} :: ${JSON.stringify(clean.findings)}`)
+ok('clean has no fail or warn finding', clean.findings.every(f => f.severity === 'info'), JSON.stringify(clean.findings.map(f => [f.id, f.severity])))
+ok('clean todos empty', clean.todos.length === 0)
+
+// ---------------------------------------------------------------- 3. math not flagged
+const MATH = 'The ratio $\\alpha = x_1 / y_2$ and the ampersand set $a & b$ give a 50\\% yield for the recorded settings of user space.'
+const math = lintText(MATH, { format: 'tex' })
+lossless(math, 'math')
+const mathIds = ids(math)
+ok('underscore inside math not flagged', !mathIds.has('latex_underscore'), [...mathIds].join(','))
+ok('ampersand inside math not flagged', !mathIds.has('latex_ampersand'), [...mathIds].join(','))
+ok('escaped \\% not flagged as bare percent', !mathIds.has('latex_percent'), [...mathIds].join(','))
+
+// ---------------------------------------------------------------- 4. empty
+const empty = lintText('', {})
+lossless(empty, 'empty')
+ok('empty input does not throw', empty && empty.ok === true)
+ok('empty verdict pass', empty.verdict === 'pass', empty.verdict)
+ok('empty findings empty', empty.findings.length === 0 && empty.todos.length === 0)
+const nul = lintText(null, { format: 'typ' })
+ok('null-ish input returns pass', nul.verdict === 'pass' && nul.ok === true)
+
+// ---------------------------------------------------------------- 5. chinese full-width OK
+const ZH = '本文提出了一种新的方法，并在三个数据集上进行了对比实验。结果表明，该方法的准确率提高了 5.3 个百分点，优于现有基线。'
+const zh = lintText(ZH, { format: 'txt' })
+lossless(zh, 'zh')
+ok('chinese full-width punctuation is not flagged as latin pollution', !ids(zh).has('fullwidth_in_latin'), JSON.stringify(zh.findings.map(f => f.id)))
+ok('chinese text detected as zh/mixed', zh.lang === 'zh' || zh.lang === 'mixed', zh.lang)
+
+// ---------------------------------------------------------------- 6. gpt gate lifts score
+// Academic-GPT signature trio the marketing-only detector misses.
+const GPTISH = 'The estimate is prior dependent, not identified. We report the conditional distribution and never a raw count. That narrowing is not measurement; it is the prior asserting near-equality. The comparison is conditional sensitivity rather than prediction, and the quantiles are observed, not inferred.'
+const gptish = lintText(GPTISH, { format: 'txt', hedgingLimit: 20 })
+lossless(gptish, 'gptish')
+ok('gpt-heavy prose records gpt_score', Number.isFinite(gptish.stats.gptScore) && gptish.stats.gptScore >= 20, String(gptish.stats.gptScore))
+ok('gpt-heavy prose emits a gpt_structure finding', ids(gptish).has('gpt_structure'))
+ok('gpt-heavy verdict lifted above pass', gptish.verdict !== 'pass', `${gptish.verdict} score=${gptish.stats.gptScore}`)
+// a lone gpt signal (>=30) caps at warn — it must NOT fail the doc without stacking
+ok('lone gpt signal caps at warn, never fail', gptish.verdict === 'warn', `${gptish.verdict} score=${gptish.stats.gptScore}`)
+ok('gpt-heavy prose has no hard mechanical fail', !gptish.findings.some(f => f.severity === 'fail'), JSON.stringify(gptish.findings.map(f => [f.id, f.severity])))
+
+// stacking two soft signals (gpt structure + citation drift) escalates to fail
+const STACK = GPTISH + ' Prior models[12] and frameworks[13] improved significantly.'
+const stack = lintText(STACK, { format: 'txt', hedgingLimit: 0 })
+ok('two stacked soft signals escalate to fail', stack.verdict === 'fail' && ids(stack).has('signal_stack'), `${stack.verdict} :: ${JSON.stringify(stack.findings.map(f => f.id))}`)
+
+// ---------------------------------------------------------------- 7. full round-trip on every shape
+for (const r of [messy, clean, math, empty, zh, gptish, stack]) {
+  lossless(r, 'lint-result')
+}
+ok('verdict is one of pass/warn/fail', [messy, clean, math, empty, zh, gptish, stack].every(r => ['pass', 'warn', 'fail'].includes(r.verdict)))
+ok('every finding has message + severity', [messy, zh, gptish].every(r => r.findings.every(f => typeof f.message === 'string' && ['fail', 'warn', 'info'].includes(f.severity))))
+ok('options are honoured (limit)', lintText(MESSY, { format: 'tex', limit: 2 }).findings.length <= 2)
+
+// ---------------------------------------------------------------- 8. audit integration (delivery gate surfaces in the report)
+const { buildAudit } = await import('../lib/audit.js')
+const failLint = lintText(MESSY, { format: 'tex' })
+const au = buildAudit({ source: 'paper.tex', format: 'tex', lint: failLint, spend: { calls: 0 }, cache: {} })
+const lintSection = au.sections.find(s => s.title === '交付前写作门')
+ok('audit report carries a 交付前写作门 section', lintSection !== undefined, JSON.stringify(au.sections.map(s => s.title)))
+ok('audit section reports the lint verdict', lintSection !== undefined && lintSection.lines.join(' ').includes(failLint.verdict.toUpperCase()), lintSection?.lines.join(' | '))
+ok('a FAIL lint adds a warning to the audit', failLint.verdict === 'fail' && au.warnings.some(w => w.includes('写作门')), JSON.stringify(au.warnings))
+ok('lint FAIL todos flow into audit todos', au.stats.todos >= (failLint.todos?.length ?? 0) && failLint.todos.length >= 1, `todos=${au.stats.todos}`)
+ok('audit stats expose lintVerdict/lintFail', au.stats.lintVerdict === failLint.verdict && typeof au.stats.lintFail === 'number', JSON.stringify({ v: au.stats.lintVerdict, f: au.stats.lintFail }))
+const auClean = buildAudit({ source: 'x.tex', format: 'tex', lint: clean, spend: { calls: 0 }, cache: {} })
+ok('a PASS lint does not add a 写作门 warning', clean.verdict === 'pass' && !auClean.warnings.some(w => w.includes('写作门')), JSON.stringify(auClean.warnings))
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed > 0 ? 1 : 0)
