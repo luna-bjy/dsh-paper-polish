@@ -57,6 +57,7 @@ import { forgetCatalog, spendNow, selectRoutes, callModel, parseJsonObject } fro
 import { extractNumbers } from './lib/text.js'
 import { lintText } from './lib/lint.js'
 import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from './lib/caption.js'
+import { checkBib } from './lib/bib.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -3335,6 +3336,81 @@ function captionTool(config, ctx, llm) {
 }
 
 /**
+ * Deterministic BibTeX hygiene (zero-token, offline, read-only).
+ * Rule set follows biblint's `check` / `dups` (Kingsford-Group/biblint).
+ */
+function bibTool(config, ctx) {
+  return {
+    name: 'polish_bib',
+    description: 'BibTeX 文献库体检：零 token、纯本地、只读。解析 .bib 后按 biblint（Kingsford-Group）的 check/dups 规则确定性检查——重复键、按条目类型缺必填字段、同条目内字段重复、条目括号未闭合、year 非四位整数、页码单连字符、页码倒置、author 里写 et al、$ 奇偶不配对、@string 重名、标题重复（忽略大小写/标点/虚词）；可选传 tex/texFile 做交叉检查：正文 \\cite 了但库里没有（missing_entry）、库里没人引用（unused_entry）。只报告不改文件，按 fail > warn > info 给结论，FAIL 的条目必须修完才能编译。',
+    parameters: {
+      file: { type: 'string', description: 'Path to the .bib file, relative to the working directory.' },
+      text: { type: 'string', description: 'Inline .bib source instead of a file.' },
+      tex: { type: 'string', description: 'Inline manuscript source, to cross-check \\cite keys against the database.' },
+      texFile: { type: 'string', description: 'Manuscript path for the same cross-check (wins over nothing; tex is used if both are given).' },
+      limit: { type: 'integer', description: 'Max findings returned; default 80.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              severity: { type: 'string', enum: ['fail', 'warn', 'info'] },
+              line: { type: 'integer' },
+              key: { type: 'string' },
+              field: { type: 'string' },
+              message: { type: 'string' },
+              fix: { type: 'string' },
+            },
+          } },
+          omitted: { type: 'integer' },
+          todos: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`BIB: ${v.error}`])
+        const st = v.stats ?? {}
+        const f = st.findings ?? {}
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN', fail: '‼ FAIL' }[v.verdict] ?? v.verdict
+        const mark = { fail: '‼', warn: '⚠', info: '·' }
+        return text([
+          `${badge} — BibTeX 体检 · ${v.source ?? ''}`,
+          `条目 ${st.entries ?? 0} · 字段 ${st.fields ?? 0} · 重复键 ${st.duplicateKeys ?? 0} · 缺必填 ${st.missingRequired ?? 0} · 未被引用 ${st.unused ?? 0} · 缺条目 ${st.missingCites ?? 0}`,
+          `FAIL ${f.fail ?? 0} / WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
+          ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}]${x.key ? ` ${x.key}:` : ''} ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
+          v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
+          (v.todos ?? []).length ? `修复清单（FAIL）:\n${v.todos.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '无需强制修复。',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'BIB')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'pass', source: String(args?.file ?? '(inline)'), format: 'bib', stats: {}, findings: [], todos: [], note: '', error: loaded.error }
+      }
+      let tex = String(args?.tex ?? '')
+      if (tex.trim().length === 0 && typeof args?.texFile === 'string' && args.texFile !== '') {
+        const other = await loadSource(ctx, { file: args.texFile }, exec, 'BIB')
+        if (other.error === undefined) tex = other.raw
+      }
+      const out = checkBib(loaded.raw, { tex, limit: args?.limit ?? 80 })
+      return { ...out, source: loaded.source || '(inline)', format: 'bib', error: '' }
+    },
+  }
+}
+
+/**
  * Register tools, the always-on loop section, and the on-demand skill.
  * @param {object} ctx - Cordis host context.
  * @param {object} [config] - bundle row config (the patch layer wins over defaults).
@@ -3367,6 +3443,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(queueTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_queue tool')
   ctx.effect(() => ctx.tools.register(withSanitize(lintTool(cfg, ctx))), 'paper-polish: polish_lint tool')
   ctx.effect(() => ctx.tools.register(withSanitize(captionTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_caption tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
 
   if (cfg.guidance) {
     ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')

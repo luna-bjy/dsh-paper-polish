@@ -36,6 +36,7 @@
 | `polish_apply` | 按段改文件 | `plan` 列出 prose/heading/protected 单元；`edit` 提交 `[{index,text}]`，**命令·公式·环境·链接目标不守恒即拒绝**，再叠一层段落守卫（保留率阈值、公式逐字、假设锁定、保护短语），返回逐段 `marks` 增删统计与 `formulas` 计数；只写 `.polished` 副本与报告，**原件永不覆盖**（`write=true` 才落盘） |
 | `polish_pipeline` | 整篇流水线 | 分单元 → 判类型分发路由 → 术语表 + preset 注入 → 逐单元云端改写各自过守卫 → 跨节术语统一 → 产出 `.polished` + `.polish-report.md` + `.polish-panel.html`；术语有冲突时返回 `blocked-conflict` 且不花 token；写完自动存快照并更新段落看板；`remaining` 支持续跑 |
 | `polish_versions` | 快照与逐段审核看板 | `list` 浏览历史快照（时间戳 + 改动报告）、`save` 手动快照、`restore` 回退（默认写恢复副本，`overwrite=true` 先自动快照当前内容再覆盖原件）、`states` 读看板（可按状态筛选）、`set` 批量标注 待审核/已采纳/已驳回/待重写。索引存 `.dsh-paper-polish/versions.json`，正文块存 `.dsh-paper-polish/snapshots/<sha>.txt`（按内容去重，每文件留 40 份） |
+| `polish_bib` | 文献库（.bib）体检 | 规则取自 biblint 的 `check` / `dups`：重复键、按条目类型缺必填字段、同条目字段重复、条目括号未闭合、`year` 非四位整数、页码单连字符或倒置、`author` 里写 et al、`$` 奇偶不配对、`@string` 重名、标题重复（忽略大小写/标点/虚词）；传 `tex` / `texFile` 交叉检查“`\cite` 了但库里没有”与“库里有却没人引”。只读，不改 .bib |
 
 ## 快照与逐段审核（P1）
 
@@ -260,6 +261,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 
 - 评分与命中是**启发式**：用于同一稿件改写前后比较，不代表学术质量；逻辑、创新点、实验设计仍需领域判断。
 - `polish_check` 只保证“改稿没偏离原文”，不保证“原文本身正确”；不检索文献、不校验引文真伪。
+- `polish_bib` 只做**机械**检查（键、字段、页码、年份、括号、交叉引用），不核对文献真实性：DOI 是否指向该文、作者顺序与年份是否与原刊一致、条目是否张冠李戴，都需要联网比对，不在本工具范围。
 - 云端质量取决于所选路由：路由缺失、配额耗尽或无凭据时返回 `unavailable / failed / over-budget`，此时应回退本地闭环，而不是反复重试。
 - 保守阈值会误报：领域确需被动语态或“我们”时，`advisories` 可忽略，`violations` 才必须处理。
 - 公式、代码、URL 被屏蔽后分析，公式内部符号错误不在范围（但公式本体在 before/after 中单独守恒比对）。
@@ -355,10 +357,22 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 `polish_lint` 已**接入两处自动化闭环**，不再只是手动工具：① `polish_pipeline(write=true)` 跑完自动对成稿过一道 lint 门（返回 `lint` 字段 + render 末行显示 verdict/FAIL/WARN/待修）；② `polish_audit` 报告新增「交付前写作门」段（verdict + 五类计数 + fail todos 并入 warnings/待办，header 行与 stats 暴露 `lintVerdict`/`lintFail`）。`test/lint.mjs` 含 6 条 lint→audit 集成断言（共 51 绿）。
 
 
+### 文献库卫生：`polish_bib`（v1.15.0，规则取自 biblint）
+
+对比现有工具链后选定的缺口：TeXtidote 管 LaTeX 结构、write-good / proselint 管英文散文、biblint 管 `.bib`，而本插件此前只有 `polish_refs` 做正文标签与引用的交叉检查，没有检查文献库本身。`polish_bib` 按 biblint 的 `check` / `dups` 落地 11 类确定性检查：
+
+- **fail**：重复键、条目括号未闭合——这两类会让 BibTeX 直接报错，编译都过不去
+- **warn**：按条目类型缺必填字段（14 种类型；`book` 允许 `editor` 代替 `author`，`inproceedings` 要 `booktitle`）、同条目字段重复、`year` 非四位整数、页码倒置、`author` 里写 `et al`（应写 `and others`）、字段内 `$` 奇偶不配对、`@string` 重名、标题重复（忽略大小写/标点/虚词）
+- **info**：页码用单连字符（`1-9` 应为 `1--9`）、`doi` 带 URL/`doi:` 前缀、`eprint` 缺 `archivePrefix`、标题以句点结尾、未知条目类型
+- **交叉检查**（传 `tex` / `texFile`）：正文 `\cite` 了但库里没有（warn）、库里有却没人引（info）
+
+刻意不抄 biblint 的「非 ASCII 字符」规则：中文标题与重音姓名是合法的，报了只会训练用户忽略整份报告。判定沿用同一套 `fail > warn > pass`，`todos` 只列 fail。`test/bib.mjs` 50 断言：解析（嵌套花括号、引号值、`@preamble`/`@string`、括号分隔条目）、每类 finding 的 id 与行号、中文标题不误报、2000 条目大输入、limit 截断、JSON 无损。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
-- `node test/smoke.mjs` → 22 passed（挂载 **25 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
+- `node test/smoke.mjs` → 23 passed（挂载 **26 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
 - `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
 - `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
@@ -368,6 +382,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 - `node test/p4.mjs` → 48 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
 - `node test/lint.mjs` → 51 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损）
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
+- `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 - 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
 - 落盘通道：插件用 Node `fs`（原子 tmp+rename）写自己的工作区子目录 `.dsh-paper-polish/`，不覆盖任何既有文件。Host 的 `ctx.fs` 是带审批的工具通道，插件直接用它写盘会被沙箱按 `workspace-write` 拒绝，因此不采用

@@ -149,9 +149,9 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts twenty-five tools, one section, one skill', () => {
+await record('mounts twenty-six tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'polish_apply', 'polish_audit', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
+    'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
     'polish_glossary', 'polish_gpt', 'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math',
     'polish_models', 'polish_pipeline', 'polish_queue', 'polish_refs', 'polish_review', 'polish_rewrite',
     'polish_rubric', 'polish_scan', 'polish_template', 'polish_trace', 'polish_translate', 'polish_versions',
@@ -166,6 +166,19 @@ await record('mounts twenty-five tools, one section, one skill', () => {
   assert.match(skills[0].name, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'skill name must be kebab-case')
   assert.ok(skills[0].content.length > 800, 'skill body too thin')
   assert.equal(disposers.filter(Boolean).length, disposers.length, 'every registration returns a disposer')
+})
+
+await record('bib flags duplicate keys and renders the verdict', async () => {
+  const tool = tools.find(t => t.name === 'polish_bib')
+  const out = await tool.execute({
+    text: '@article{a, author={A}, title={T}, journal={J}, year={2020}}\n@article{a, author={B}, title={U}, journal={K}, year={2021}}',
+  }, {})
+  assert.equal(out.verdict, 'fail')
+  assert.ok(out.findings.some(f => f.id === 'duplicate_key'), JSON.stringify(out.findings))
+  assert.equal(out.error, '')
+  const rendered = tool.output.render({}, out)
+  assert.equal(rendered[0].type, 'text')
+  assert.match(rendered[0].text, /FAIL/, rendered[0].text.slice(0, 120))
 })
 
 await record('every tool honours the output contract', () => {
