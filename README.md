@@ -511,12 +511,23 @@ v1.23 只修了 `math.js` 的行号计算；更大稿基准显示同一模式还
 `test/english.mjs` 20 断言、`test/smoke.mjs` 新增工具实跑与渲染、`test/selftest.mjs` 钉住提示词契约；全量 16 套件 **688 断言全绿**。
 
 
+### 章节 move 参与改写（v1.26.0）
+
+v1.25 的教练还只是“写完再体检”。这版让它进入写作回路：
+
+- `rewritePrompt` 在英文输出时自动识别章节（或读 `section` 参数），把该章节的 move 清单与英文起句模板一起送进模型；明确要求**只核对已有材料**，缺的内容不许编，放进 `unresolved`
+- `polish_rewrite` 新增可选 `section` 参数；改写返回体多出 `english` 字段（与 `polish_english assess` 同一份测量），render 末段直接显示段落级结论与待改
+- 实现放在 `cloudRewrite` 层，所以任何走云端改写的路径都自带这份反馈，不是工具壳上的特例
+
+`test/selftest.mjs` 钉住中英文提示词分流与章节清单注入，`test/cloud.mjs` 新增一条端到端断言：模型确实收到 `Section move checklist (results)`，且返回体带 `english` 评估。全量 16 套件 **689 断言全绿**。
+
+
 ## 开发验证
 
-- `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
+- `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；英文改写提示词注入段落/章节契约，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 26 passed（挂载 **29 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
-- `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
+- `node test/cloud.mjs` → 17 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因；英文改写带章节 move 提示词与段落级 `english` 评估）
 - `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
 - `node test/p0.mjs` → 59 passed（P0+P1 验收：公式块隔离（含整文档环境不得吞掉内部公式）、段落守卫阈值/重试/假设锁定/套话豁免、数学静态检查只告警、差异化路由分类与预设表、diff 的公式隔离与三种渲染）
 - `node test/p2.mjs` → 54 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损）

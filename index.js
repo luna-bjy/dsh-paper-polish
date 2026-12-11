@@ -431,6 +431,7 @@ function rewriteTool(config, llm, ctx) {
       preset: { type: 'string', enum: PRESET_IDS, description: `Venue contract for the rewrite and its guard; default "${config.preset ?? 'general'}".` },
       unitKind: { type: 'string', enum: UNIT_KINDS, description: `Force the paragraph class for routing (${UNIT_KINDS.join('/')}); default auto-detected by the router.` },
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Source format, used to isolate formulas from the rewrite; default tex.' },
+      section: { type: 'string', description: 'Override section detection for the English move checklist (abstract/introduction/methods/results/discussion/conclusion).' },
       minRetention: { type: 'number', description: `Paragraph retention floor; below it the unit is flagged and retried. Default ${config.guard.minRetention}.` },
       includeText: { type: 'boolean', description: 'Return each candidate text (needed for panels and manual merge); default true.' },
       panel: { type: 'boolean', description: `Also write an HTML adopt/keep page to ${config.panelFile}; default false.` },
@@ -456,6 +457,7 @@ function rewriteTool(config, llm, ctx) {
           routing: { type: 'object', additionalProperties: true },
           flagged: { type: 'integer' },
           guardNotes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          english: { type: 'object', additionalProperties: true },
           spend: { type: 'object', additionalProperties: true },
           error: { type: 'string' },
           hint: { type: 'string' },
@@ -489,6 +491,7 @@ function rewriteTool(config, llm, ctx) {
           `${value.status === 'partial' ? 'PARTIAL' : 'OK'} — ${value.routes?.length ?? 0} routes × ${value.blocks ?? 1} blocks · ${value.mode}/${value.target} · ${value.facts}`,
           value.unitKind ? `段落类型：${UNIT_LABELS[value.unitKind] ?? value.unitKind}（路由来源 ${value.routing?.source ?? 'auto'}）→ ${(value.routing?.routes ?? value.routes ?? []).join(', ')}` : '',
           `guard: ${g.verdict} retention=${m.retention} change=${m.changeRatio} score=${m.scoreBefore}→${m.scoreAfter}${value.flagged ? ` · ⚑ ${value.flagged} 段低于阈值待重写` : ''}${value.unchanged ? ` · ⚠ ${value.unchanged} 块候选未作任何改写` : ''}${value.verbatim ? ` · ${value.verbatim} 块纯公式原样保留` : ''}`,
+          value.english ? `英文写作：${String(value.english.verdict).toUpperCase()} · ${value.english.score ?? 100}/100 · ${(value.english.section ?? '未识别章节')} · ${(value.english.todos ?? []).slice(0, 2).join('；') || '无段落级待改'}` : '',
           value.unchanged && value.unchanged === value.blocks - (value.verbatim ?? 0)
             ? '本轮模型没有实际改动正文：常见于候选只回填公式占位或拒绝改写。建议换 mode（native/concise）、提高 variants，或手工指定 models 路由。'
             : '',

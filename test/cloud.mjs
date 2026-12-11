@@ -74,6 +74,24 @@ await record('rewrite keeps the candidate that passes the guard', async () => {
   assert.ok(out.spend.calls >= 2)
 })
 
+await record('English rewrite carries the section move checklist and a coaching result', async () => {
+  forgetCatalog()
+  const enRoutes = fakeLlm(
+    [{ id: 'alpha', name: 'Alpha' }],
+    { alpha: [{ provider: 'alpha', id: 'good', name: 'Good' }] },
+    () => wrap('We evaluate the method on three datasets; accuracy reaches 91.4% [12].'),
+  )
+  const out = await cloudRewrite(enRoutes, {
+    text: 'We evaluate the method on three datasets. The accuracy is 91.4% [12].',
+    target: 'en',
+    section: 'results',
+  }, cfg())
+  assert.equal(out.status, 'ok', JSON.stringify(out).slice(0, 300))
+  assert.ok(out.english && typeof out.english.score === 'number' && Array.isArray(out.english.todos), JSON.stringify(out.english))
+  assert.ok(enRoutes.log.some(row => row.where === 'stream' && String(row.system).includes('Section move checklist (results)')),
+    'the section-aware contract must reach the model')
+})
+
 await record('guard failure triggers one refine round', async () => {
   forgetCatalog()
   const llm = fakeLlm([{ id: 'alpha', name: 'Alpha' }], { alpha: [{ provider: 'alpha', id: 'lossy', name: 'Lossy' }] },

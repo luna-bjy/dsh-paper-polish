@@ -128,6 +128,13 @@ test('fact sheet drives the prompt payload', async () => {
   assert.doesNotMatch(zh.system, /English-manuscript style rules/)
   const autoEn = rewritePrompt({ text: 'We propose a method that achieves 91.4% accuracy across three datasets, as shown in Table 2.', mode: 'native', target: undefined, facts, keepTerms: [], styleNote: '' })
   assert.match(autoEn.system, /English-manuscript style rules/)
+  // Section-aware move checklist rides along for English rewrites, never for Chinese.
+  const sectioned = rewritePrompt({ text: '\\section{Results}\nAccuracy improves from 88% to 91%.', mode: 'academic', target: 'en', facts, keepTerms: [], styleNote: '' })
+  assert.match(sectioned.system, /Section move checklist \(results\)/)
+  assert.match(sectioned.system, /发现 \(finding\)/)
+  const explicit = rewritePrompt({ text: 'No heading here.', mode: 'academic', target: 'en', section: 'discussion', facts, keepTerms: [], styleNote: '' })
+  assert.match(explicit.system, /Section move checklist \(discussion\)/)
+  assert.doesNotMatch(zh.system, /Section move checklist/)
   // null facts must not throw (renderFacts guards undefined AND null).
   assert.doesNotThrow(() => rewritePrompt({ text: 'x', mode: 'academic', target: 'en', facts: null, keepTerms: [], styleNote: '' }))
 })
