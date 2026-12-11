@@ -116,6 +116,24 @@ const crossed = checkFigureNumbers(crossDoc, { format: 'tex' })
 ok('a percent and a bare count are not treated as agreement', crossed.stats.matched === 0 && crossed.rows.length >= 1, JSON.stringify(crossed.stats))
 ok('cross-kind values are left unresolved rather than praised', crossed.rows.every(row => ['unmatched', 'absent', 'drift', 'unit'].includes(row.rule)), JSON.stringify(crossed.rows.map(row => row.rule)))
 
+/* every uniquely paired kind is checked, not just the first one */
+const twoPairDoc = doc(`Figure \\ref{fig:n} gains 40\\% in accuracy and 0.4 倍 in throughput.
+${figure('fig:n', 'Accuracy up 35% with a 0.6 倍 time cost.')}`)
+const twoPair = checkFigureNumbers(twoPairDoc, { format: 'tex' })
+const pairDrifts = twoPair.rows.filter(row => row.rule === 'drift')
+ok('both quantity kinds are reported as drift', pairDrifts.length === 2, JSON.stringify(twoPair.rows.map(row => [row.rule, row.observed, row.expected])))
+ok('both pairs count as compared', twoPair.stats.compared === 2 && twoPair.stats.conflicts === 2, JSON.stringify(twoPair.stats))
+ok('the percent pair reports 40 against 35', pairDrifts.some(row => row.observed.includes('40') && row.expected.includes('35')), JSON.stringify(pairDrifts.map(row => row.observed)))
+ok('the multiple pair reports 0.4 against 0.6', pairDrifts.some(row => row.observed.includes('0.4') && row.expected.includes('0.6')), JSON.stringify(pairDrifts.map(row => [row.observed, row.expected])))
+
+const loneKindDoc = doc(`Figure \\ref{fig:o} improves by 12\\%.
+${figure('fig:o', 'Sweep length of 12 epochs.')}`)
+const loneKind = checkFigureNumbers(loneKindDoc, { format: 'tex' })
+const loneRow = loneKind.rows.find(row => row.rule === 'unmatched')
+ok('a one-versus-one cross-kind row is left unresolved', loneRow !== undefined && loneKind.stats.conflicts === 0, JSON.stringify(loneKind.rows))
+ok('the unmatched message tells the truth about the count', loneRow !== undefined && !loneRow.message.includes('多个数字') && loneRow.message.includes('量纲不同'), loneRow?.message)
+ok('the unmatched message names both surfaces', loneRow !== undefined && loneRow.observed.includes('12%') && loneRow.observed.includes('12'), loneRow?.observed)
+
 /* large table: bounded output */
 const wideRows = Array.from({ length: 60 }, (_, i) => `r${i} & ${20 + i}\%`).join(' \\\\\n')
 const wideDoc = doc(`Many values appear in Table \\ref{tab:k}: 120\%, 130\% and 140\%.
