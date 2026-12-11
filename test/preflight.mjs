@@ -68,6 +68,8 @@ const templateDefault = runPreflight('Just one paragraph with no headings at all
 ok('template risk is advisory by default', templateDefault.verdict !== 'fail', `${templateDefault.verdict} :: ${JSON.stringify(templateDefault.blockers)}`)
 const templateStrict = runPreflight('Just one paragraph with no headings at all.', { format: 'txt', checks: ['template'], strict: true })
 ok('strict mode promotes template risk to blocking', templateStrict.verdict === 'fail', `${templateStrict.verdict} :: ${JSON.stringify(templateStrict.checks)}`)
+ok('non-blocking FAIL is labelled as advisory in Markdown', renderPreflight(templateDefault).includes('FAIL · 非阻断建议'), renderPreflight(templateDefault).slice(0, 300))
+ok('blocking FAIL is labelled as blocking in Markdown', renderPreflight(templateStrict).includes('FAIL · 阻断'), renderPreflight(templateStrict).slice(0, 300))
 
 /* -------------------------------------------------------------- defaults */
 const all = runPreflight(CLEAN, { format: 'txt' })

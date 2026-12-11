@@ -3537,7 +3537,7 @@ function preflightTool(config, ctx) {
         return text([
           `${badge} — 投稿前体检 · ${v.source ?? ''} · 准备度 ${v.score ?? 0}/100`,
           `检查 ${v.stats?.checks ?? 0}：pass ${v.stats?.pass ?? 0} / warn ${v.stats?.warn ?? 0} / fail ${v.stats?.fail ?? 0}`,
-          ...(v.checks ?? []).map(c => `  ${mark[c.status] ?? '·'} ${c.label}${c.blocking ? '（阻断）' : ''} — ${c.summary}`),
+          ...(v.checks ?? []).map(c => `  ${mark[c.status] ?? '·'} ${c.label}${c.blocking ? '（阻断）' : c.status === 'fail' ? '（非阻断建议）' : ''} — ${c.summary}`),
           (v.todo ?? []).length > 0 ? `待修：\n${v.todo.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '无待修项。',
           v.path ? `报告已写入 ${v.path}` : '',
           v.note,

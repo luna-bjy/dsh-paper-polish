@@ -434,7 +434,7 @@ LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，�
 - **阻断策略是刻意收窄的**：只有 lint FAIL（机械硬伤会排出坏 PDF）、refs 高危（断链/重标签是错内容）、bib FAIL（重复键/未闭合直接编译失败）算阻断；math 的未定义符号、template 的章节顺序默认只算建议——这两类经常是有意为之，默认阻断会变成“狼来了”；`strict=true` 可把它们升级为阻断
 - **输出可执行**：`blockers` / `advisories` / 按优先级排序的 `todo`，每条带行号与修法；`write=true` 落一份 Markdown 报告
 
-不新增任何启发式：rubric、trace、grammar 的分数原样透传，preflight 只做归约。`test/preflight.mjs` 34 断言，覆盖通过/三类阻断/建议项/strict 升级/子集/缺 bib/空稿/JSON 无损与 Markdown 渲染。全量 14 套件 **636 断言全绿**。
+不新增任何启发式：rubric、trace、grammar 的分数原样透传，preflight 只做归约。`test/preflight.mjs` 36 断言，覆盖通过/三类阻断/建议项/strict 升级/非阻断 FAIL 标注/子集/缺 bib/空稿/JSON 无损与 Markdown 渲染。全量 14 套件 **638 断言全绿**。
 
 
 ## 开发验证
@@ -452,7 +452,7 @@ LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，�
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
-- `node test/preflight.mjs` → 34 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；JSON 无损）
+- `node test/preflight.mjs` → 36 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；非阻断 FAIL 与阻断 FAIL 在 Markdown 中分别标注；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 - 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
 - 落盘通道：插件用 Node `fs`（原子 tmp+rename）写自己的工作区子目录 `.dsh-paper-polish/`，不覆盖任何既有文件。Host 的 `ctx.fs` 是带审批的工具通道，插件直接用它写盘会被沙箱按 `workspace-write` 拒绝，因此不采用
