@@ -99,6 +99,23 @@ ${table('tab:j', 'Accuracy of 91.40\%.', 'm & a \\\\ x & 91.4')}`)
 const rounded = checkFigureNumbers(roundDoc, { format: 'tex' })
 ok('91.4 against 91.40 is not a conflict', rounded.stats.conflicts === 0 && rounded.rows.length === 0, JSON.stringify(rounded.rows))
 
+/* kind-bucketed pairing: more numbers on either side, still checkable */
+const bucketDoc = doc(`Figure \\ref{fig:l} falls by 40\\% while the load drops 0.4 倍.
+${figure('fig:l', 'Error reduced by 35% after 120 epochs.')}`)
+const bucketed = checkFigureNumbers(bucketDoc, { format: 'tex' })
+ok('a percentage still pairs with a percentage among extra numbers', bucketed.rows.some(row => row.rule === 'drift'), JSON.stringify(bucketed.rows.map(row => row.rule)))
+ok('the paired values are the percent ones', (() => {
+  const row = bucketed.rows.find(item => item.rule === 'drift')
+  return row.observed.includes('40') && row.expected.includes('35')
+})(), JSON.stringify(bucketed.rows[0]))
+ok('a multiple is never matched against a count', !bucketed.rows.some(row => row.message.includes('0.4 倍') && row.message.includes('120')))
+
+const crossDoc = doc(`Figure \\ref{fig:m} improves by 12\\%.
+${figure('fig:m', 'Sweep length of 12 epochs.')}`)
+const crossed = checkFigureNumbers(crossDoc, { format: 'tex' })
+ok('a percent and a bare count are not treated as agreement', crossed.stats.matched === 0 && crossed.rows.length >= 1, JSON.stringify(crossed.stats))
+ok('cross-kind values are left unresolved rather than praised', crossed.rows.every(row => ['unmatched', 'absent', 'drift', 'unit'].includes(row.rule)), JSON.stringify(crossed.rows.map(row => row.rule)))
+
 /* large table: bounded output */
 const wideRows = Array.from({ length: 60 }, (_, i) => `r${i} & ${20 + i}\%`).join(' \\\\\n')
 const wideDoc = doc(`Many values appear in Table \\ref{tab:k}: 120\%, 130\% and 140\%.
