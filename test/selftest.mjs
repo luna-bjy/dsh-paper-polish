@@ -116,7 +116,8 @@ test('fact sheet drives the prompt payload', async () => {
   assert.match(prompt.user, /mAP/)
   // English-manuscript contract (distilled from awesome-ai-research-writing / scipilot) must ride along.
   assert.match(prompt.system, /English-manuscript style rules/)
-  assert.match(prompt.system, /Present tense for methods/)
+  assert.match(prompt.system, /Tense: use past for completed experimental work/)
+  assert.match(prompt.system, /Bridge paragraphs/)
   assert.match(prompt.system, /No em-dash/)
   assert.match(prompt.system, /One idea per paragraph/)
   assert.match(prompt.system, /Complete the moves the section owes/)

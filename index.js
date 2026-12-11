@@ -3521,7 +3521,7 @@ function grammarTool(config, ctx) {
 function englishTool(config, ctx) {
   return {
     name: 'polish_english',
-    description: '英文学术写作教练：零 token、纯本地、只读、只给建议。assess 检查段落与章节层面——段内连续同词开头、句长过于均匀、名词化密度、缩写首次出现缺全称、段落主题漂移，并按检测到的 IMRaD 章节（abstract/introduction/methods/results/discussion/conclusion）核对必备写作 move（背景、缺口、目标、方法、结果、局限等）；plan 返回该章节应写的 move 清单与英文起句模板；sections 列出可用章节。score 0-100 与 todos 全为 advisory，不阻断交付，也不改原文。',
+    description: '英文学术写作教练：零 token、纯本地、只读、只给建议。assess 检查段落与章节层面——段内连续同词开头、句长过于均匀、名词化密度、缩写首次出现缺全称、段落主题漂移、Methods/Results 时态一致性（图表与当下事实的现在时除外）、相邻段落衔接，并按检测到的 IMRaD 章节（abstract/introduction/methods/results/discussion/conclusion）核对必备写作 move（背景、缺口、目标、方法、结果、局限等）；plan 返回该章节应写的 move 清单与英文起句模板；sections 列出可用章节。score 0-100 与 todos 全为 advisory，不阻断交付，也不改原文。',
     parameters: {
       action: { type: 'string', enum: ['assess', 'plan', 'sections'], description: 'assess（默认）评估稿件；plan 取章节 move 清单；sections 列可用章节。' },
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
@@ -3581,6 +3581,8 @@ function englishTool(config, ctx) {
         return text([
           `${badge} — 英文写作体检 · ${v.source ?? ''} · ${v.section ?? '未识别章节'} · ${v.score ?? 100}/100`,
           `句 ${v.stats?.sentences ?? 0} · 段 ${v.stats?.paragraphs ?? 0} · 词 ${v.stats?.words ?? 0} · 名词化 ${v.stats?.nominalisationPer100 ?? 0}/100`,
+          ...(v.stats?.tense !== undefined && v.stats.tense !== null
+            ? [`时态：现在 ${v.stats.tense.present ?? 0} / 过去 ${v.stats.tense.past ?? 0}`] : []),
           ...(v.hotspots ?? []).map(row => `  ${row.severity === 'medium' ? '⚠' : '·'} 行${row.line} [${row.kind}] ${row.detail} → ${row.fix}`),
           (v.todos ?? []).length > 0 ? `待改：\n${v.todos.map((row, i) => `  ${i + 1}. ${row}`).join('\n')}` : '无待改项。',
           v.note,

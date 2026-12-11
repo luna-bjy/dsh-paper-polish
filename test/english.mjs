@@ -64,6 +64,30 @@ ok('missing IMRaD moves are flagged', kinds(moves).includes('move_missing'), JSO
 ok('move advice carries an English starter', moves.todos.some(row => row.startsWith('可起句：')), JSON.stringify(moves.todos))
 ok('explicit section overrides detection', assessEnglish(intro, { format: 'tex', section: 'results' }).section === 'results')
 
+const METHODS_MIXED = '\\section{Methods}\nWe trained the model on five seeds. We use the same split for every dataset. The setup is fixed across runs. We evaluated all baselines under this setting.'
+const methodsMixed = assessEnglish(METHODS_MIXED, { format: 'tex' })
+ok('mixed tense in Methods is flagged', kinds(methodsMixed).includes('tense_mixed'), JSON.stringify(kinds(methodsMixed)))
+ok('tense advice names the convention', methodsMixed.todos.some(row => row.includes('过去时')), JSON.stringify(methodsMixed.todos))
+ok('tense counts are exposed', methodsMixed.stats.tense?.present === 2 && methodsMixed.stats.tense?.past === 2, JSON.stringify(methodsMixed.stats.tense))
+const METHODS_PAST = '\\section{Methods}\nWe trained the model on five seeds. We evaluated every baseline under the same split.'
+ok('consistent past tense in Methods passes', !kinds(assessEnglish(METHODS_PAST, { format: 'tex' })).includes('tense_mixed'))
+
+const RESULTS_DEICTIC = '\\section{Results}\nAccuracy improved from 70 to 81. Table 1 shows the per-class scores. Latency decreased by 12 percent. These results indicate a clear trend.'
+ok('deictic present in Results is not flagged', !kinds(assessEnglish(RESULTS_DEICTIC, { format: 'tex' })).includes('tense_mixed'))
+const RESULTS_MIXED = '\\section{Results}\nAccuracy improved from 70 to 81. Latency decreases under the same setting. Memory usage dropped as well. Our method improves accuracy on all seeds.'
+ok('unmotivated tense swing in Results is flagged', kinds(assessEnglish(RESULTS_MIXED, { format: 'tex' })).includes('tense_mixed'))
+ok('tense check stays advisory', assessEnglish(RESULTS_MIXED, { format: 'tex' }).verdict === 'warn')
+
+const COHERENT = 'The model was trained on five seeds. The same split was used for every dataset.\n\nHowever, latency remained high in the first setting. This pattern was stable across runs.'
+ok('transitioned paragraphs pass cohesion', !kinds(assessEnglish(COHERENT, { format: 'txt' })).includes('paragraph_cohesion'))
+const DISCONNECTED = 'The model was trained on five seeds. The same split was used for every dataset.\n\nAccuracy rose on the held-out benchmark. Memory usage dropped under load.'
+const disconnected = assessEnglish(DISCONNECTED, { format: 'txt' })
+ok('unconnected paragraphs are flagged', kinds(disconnected).includes('paragraph_cohesion'), JSON.stringify(kinds(disconnected)))
+ok('cohesion finding points at the second paragraph', disconnected.hotspots.some(row => row.kind === 'paragraph_cohesion' && row.line === 3), JSON.stringify(disconnected.hotspots))
+ok('cohesion advice is actionable', disconnected.todos.some(row => row.includes('However') || row.includes('承接')), JSON.stringify(disconnected.todos))
+ok('cohesion checks are counted', disconnected.stats.cohesionChecked === 1, JSON.stringify(disconnected.stats))
+lossless(disconnected, 'cohesion assessment')
+
 const plan = sectionPlan('abstract')
 ok('plan returns ordered moves with stems', plan.moves.length === 5 && plan.moves[0].id === 'context' && plan.moves[0].stems[0].length > 10, JSON.stringify(plan))
 ok('every known section has a plan', Object.keys(SECTION_MOVES).every(id => sectionPlan(id).moves.length >= 3))
