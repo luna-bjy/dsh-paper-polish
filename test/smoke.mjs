@@ -149,10 +149,10 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts twenty-eight tools, one section, one skill', () => {
+await record('mounts twenty-nine tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
-    'polish_glossary', 'polish_gpt', 'polish_grammar', 'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math',
+    'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check',     'polish_diff',
+    'polish_english', 'polish_glossary', 'polish_gpt', 'polish_grammar', 'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math',
     'polish_models', 'polish_pipeline', 'polish_preflight', 'polish_queue', 'polish_refs', 'polish_review', 'polish_rewrite',
     'polish_rubric', 'polish_scan', 'polish_template', 'polish_trace', 'polish_translate', 'polish_versions',
     'polish_vocab',
@@ -200,6 +200,19 @@ await record('preflight reduces a lint failure to one verdict', async () => {
   assert.equal(out.error, '')
   const rendered = tool.output.render({}, out)
   assert.match(rendered[0].text, /FAIL/, rendered[0].text.slice(0, 120))
+})
+
+await record('english coach assesses prose and returns section moves', async () => {
+  const tool = tools.find(t => t.name === 'polish_english')
+  const out = await tool.execute({ text: '\\section{Methods}\nWe use three datasets. We use the same split. We use five seeds. We use accuracy. We use latency. We use all baselines.', format: 'tex' }, {})
+  assert.equal(out.error, '', JSON.stringify(out).slice(0, 200))
+  assert.equal(out.section, 'methods')
+  assert.ok(out.hotspots.some(row => row.kind === 'opening_repeat'), JSON.stringify(out.hotspots))
+  assert.match(tool.output.render({}, out)[0].text, /英文写作体检/)
+  const plan = await tool.execute({ action: 'plan', section: 'abstract' }, {})
+  assert.equal(plan.moves.length, 5, JSON.stringify(plan.moves))
+  assert.ok(plan.moves.some(row => row.id === 'gap'), JSON.stringify(plan.moves))
+  assert.match(tool.output.render({}, plan)[0].text, /写作清单/)
 })
 
 await record('every tool honours the output contract', () => {

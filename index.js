@@ -60,6 +60,7 @@ import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } f
 import { checkBib } from './lib/bib.js'
 import { checkGrammar } from './lib/grammar.js'
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from './lib/preflight.js'
+import { assessEnglish, sectionPlan, detectSection, SECTION_MOVES } from './lib/english.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -3511,6 +3512,102 @@ function grammarTool(config, ctx) {
 }
 
 /**
+ * English academic writing coach: paragraph- and section-level advice beyond
+ * the sentence-level grammar / lint / GPT scanners.
+ */
+function englishTool(config, ctx) {
+  return {
+    name: 'polish_english',
+    description: '英文学术写作教练：零 token、纯本地、只读、只给建议。assess 检查段落与章节层面——段内连续同词开头、句长过于均匀、名词化密度、缩写首次出现缺全称、段落主题漂移，并按检测到的 IMRaD 章节（abstract/introduction/methods/results/discussion/conclusion）核对必备写作 move（背景、缺口、目标、方法、结果、局限等）；plan 返回该章节应写的 move 清单与英文起句模板；sections 列出可用章节。score 0-100 与 todos 全为 advisory，不阻断交付，也不改原文。',
+    parameters: {
+      action: { type: 'string', enum: ['assess', 'plan', 'sections'], description: 'assess（默认）评估稿件；plan 取章节 move 清单；sections 列可用章节。' },
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      section: { type: 'string', description: 'Override section detection (abstract/introduction/methods/results/discussion/conclusion).' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      limit: { type: 'integer', description: 'Max hotspots returned; default 20.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          action: { type: 'string' },
+          verdict: { type: 'string', enum: ['pass', 'warn'] },
+          score: { type: 'integer' },
+          section: { type: 'string' },
+          hotspots: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              kind: { type: 'string' },
+              severity: { type: 'string', enum: ['low', 'medium', 'high'] },
+              line: { type: 'integer' },
+              detail: { type: 'string' },
+              fix: { type: 'string' },
+              excerpt: { type: 'string' },
+            },
+          } },
+          stats: { type: 'object', additionalProperties: true },
+          todos: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          moves: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              stems: { type: 'array', items: { type: 'string' } },
+            },
+          } },
+          sections: { type: 'array', items: { type: 'string' } },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`ENGLISH: ${v.error}`])
+        if (v.action === 'sections') return text([`可用章节：${(v.sections ?? []).join('、')}`])
+        if (v.action === 'plan') {
+          return text([
+            `写作清单 · ${v.section ?? ''}`,
+            ...(v.moves ?? []).map((row, i) => `  ${i + 1}. ${row.label} (${row.id})：${row.stems[0] ?? ''}`),
+            v.note,
+          ])
+        }
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN' }[v.verdict] ?? v.verdict
+        return text([
+          `${badge} — 英文写作体检 · ${v.source ?? ''} · ${v.section ?? '未识别章节'} · ${v.score ?? 100}/100`,
+          `句 ${v.stats?.sentences ?? 0} · 段 ${v.stats?.paragraphs ?? 0} · 词 ${v.stats?.words ?? 0} · 名词化 ${v.stats?.nominalisationPer100 ?? 0}/100`,
+          ...(v.hotspots ?? []).map(row => `  ${row.severity === 'medium' ? '⚠' : '·'} 行${row.line} [${row.kind}] ${row.detail} → ${row.fix}`),
+          (v.todos ?? []).length > 0 ? `待改：\n${v.todos.map((row, i) => `  ${i + 1}. ${row}`).join('\n')}` : '无待改项。',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'assess')
+      if (action === 'sections') {
+        return { ok: true, action, sections: Object.keys(SECTION_MOVES), note: '以上章节均可用 plan 取写作 move 清单。', error: '' }
+      }
+      if (action === 'plan') {
+        const out = sectionPlan(args?.section)
+        return { ok: true, action, section: out.section, moves: out.moves, note: out.note, error: '' }
+      }
+      const loaded = await loadSource(ctx, args, exec, 'ENGLISH')
+      if (loaded.error !== undefined) {
+        return { ok: false, action, verdict: 'pass', score: 100, hotspots: [], stats: {}, todos: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      const out = assessEnglish(loaded.raw, {
+        format: loaded.format ?? 'txt',
+        section: args?.section,
+        limit: args?.limit ?? 20,
+      })
+      return { ...out, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+    },
+  }
+}
+
+/**
  * Submission preflight: one call, one verdict across every deterministic gate.
  */
 function preflightTool(config, ctx) {
@@ -3646,6 +3743,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
   ctx.effect(() => ctx.tools.register(withSanitize(grammarTool(cfg, ctx))), 'paper-polish: polish_grammar tool')
   ctx.effect(() => ctx.tools.register(withSanitize(preflightTool(cfg, ctx))), 'paper-polish: polish_preflight tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(englishTool(cfg, ctx))), 'paper-polish: polish_english tool')
 
   if (cfg.guidance) {
     ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')

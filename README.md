@@ -17,6 +17,7 @@
 | `polish_gpt` | 专治英文 GPT「不像人」的**句子构造**（非单词） | `detect`：0–100 GPT 句式分 + 逐句命中 + 密度，识别双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、无灵主语+拔高动词、句长过于均匀；`prescribe`：每类命中给「改法」处方（结构类绝不自动删）；`repair`：零 token 确定性 pass，只做绝不改事实的结构修复（` — `→逗号、同义反复 `each and every`→`each`、整块删句首空转引子），逐处重验数字/公式/引文/锁定短语，动到即回滚 |
 | `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$` 与 equation/align 等公式环境，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、LaTeX 结构（标题首字母大小写与句末标点、题注句点、`\cite` 前后间距、`Figure 3`/`表 1` 硬编码编号应改 `\ref`、`\includegraphics` 绝对路径、`\newpage` 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词、英文被动语态占比（`passiveLimit` 可调，默认 35%）、不可比形容词（very unique）、冗余缩写（PIN number））、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
 | `polish_grammar` | 英文语法与用法体检（零 token） | 规则型检查：冠词 a/an（含 `an MRI` / `an 8-core` 的发音规则）、重复词、its/it's 与 their/there、then/than、affect/effect、lead/led、comprised of、discuss about、emphasize on、although…but、because…so、标点空格（跳过 e.g./Fig./`\cite` 键名）、小写 i、专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语、单位写法（`10 %`、`5 mins`）；公式/代码/URL 与 `\cite{a,b}` 内部自动屏蔽；只到 warn/info，不做需要词表的 agreement 猜测 |
+| `polish_english` | 英文学术写作教练（零 token） | `assess`：段落/章节层建议——段内连续同词开头、句长过于均匀、名词化密度、缩写首次未展开、段落主题漂移，并按检测到的 IMRaD 章节核对必备 move；`plan`：返回该章节的 move 清单与英文起句模板；`sections`：列可用章节。0–100 分与待改全为 advisory，不阻断、不改原文 |
 
 ### 云端层（经 Host `llm` 服务旁路调用，产生 token 花费）
 
@@ -497,10 +498,23 @@ v1.23 只修了 `math.js` 的行号计算；更大稿基准显示同一模式还
 行号语义不变（换行符归前一行，下一行首字符归后一行）。`test/math.mjs` 扩到 11 断言，新增公式分段与 refs 的时间预算和精确行号；全量 15 套件 **667 断言全绿**。
 
 
+### 英文写作教练（v1.25.0）
+
+此前英文能力集中在**句子与词法**：`polish_grammar` 管冠词/易混词/中式搭配，`polish_gpt` 管句式构造，`prompts.js` 管改写时的风格契约。段落和章节层面一直没人管——论文可能每句都合规，却“没有写够该写的”。这版补上第 29 个工具 `polish_english`：
+
+- `assess`：段内连续以同一词开头、连续句长过于均匀（CV < 0.35）、名词化密度 > 8/100 词、缩写首次出现未给全称、后续句子与段首主题词脱节；按标题自动识别 abstract/introduction/methods/results/discussion/conclusion，核对每节必备 move（背景、缺口、目标、方法、发现、局限等）。给 0–100 分、逐条行号与可直接照做的修法，**全部 advisory，不阻断交付**
+- `plan`：直接返回目标章节的 move 清单和英文起句模板（如 `However, existing approaches do not ...`、`Our main contribution is ...`），写初稿或用 `polish_rewrite` 之前先看一眼
+- `sections`：列出可用章节
+
+同时把这套段落/章节契约注入英文改写提示词：一段一个主张、后续句子必须兑现段首、章节 move 要齐、缩写首次展开、名词化改回动词。既有扫描器不重复这些检查，`polish_english` 只覆盖它们没管的层。
+
+`test/english.mjs` 20 断言、`test/smoke.mjs` 新增工具实跑与渲染、`test/selftest.mjs` 钉住提示词契约；全量 16 套件 **688 断言全绿**。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
-- `node test/smoke.mjs` → 25 passed（挂载 **28 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
+- `node test/smoke.mjs` → 26 passed（挂载 **29 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
 - `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
 - `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
@@ -512,6 +526,7 @@ v1.23 只修了 `math.js` 的行号计算；更大稿基准显示同一模式还
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
+- `node test/english.mjs` → 20 passed（英文写作教练：干净稿放行、同词开头/句长均匀/名词化/缩写/段落漂移逐条命中、IMRaD 章节识别与 move 缺失、plan/sections、limit 截断与 JSON 无损；全部 advisory）
 - `node test/math.mjs` → 11 passed（数学/行索引回归：断链与未定义符号的行号准确、无显式行索引时 `collectDefinitions` 仍可用、JSON 无损、20 万字符稿 2 秒预算内完成且 findings 有上限；公式分段与 refs 的时间预算和精确行号——钉住 81 秒→46ms、refs 848ms→4ms 的共享行索引修复）
 - `node test/preflight.mjs` → 40 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；非阻断 FAIL 与阻断 FAIL 在 Markdown 中分别标注；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；复用已测结果时以传入结果为准、未覆盖项仍实跑、复用数可计；JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例

@@ -118,6 +118,10 @@ test('fact sheet drives the prompt payload', async () => {
   assert.match(prompt.system, /English-manuscript style rules/)
   assert.match(prompt.system, /Present tense for methods/)
   assert.match(prompt.system, /No em-dash/)
+  assert.match(prompt.system, /One idea per paragraph/)
+  assert.match(prompt.system, /Complete the moves the section owes/)
+  assert.match(prompt.system, /Expand an acronym at first use/)
+  assert.match(prompt.system, /Prefer a verb over a noun/)
   assert.match(prompt.system, /LaTeX-safe/)
   // Chinese output must NOT get the English rules, but a Latin-heavy auto rewrite must.
   const zh = rewritePrompt({ text: '本文提出一种方法，达到 91.4% [3]。', mode: 'academic', target: 'zh', facts, keepTerms: [], styleNote: '' })
