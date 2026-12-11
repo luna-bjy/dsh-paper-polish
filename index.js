@@ -59,6 +59,7 @@ import { lintText } from './lib/lint.js'
 import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from './lib/caption.js'
 import { checkBib } from './lib/bib.js'
 import { checkGrammar } from './lib/grammar.js'
+import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from './lib/preflight.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -3481,6 +3482,106 @@ function grammarTool(config, ctx) {
 }
 
 /**
+ * Submission preflight: one call, one verdict across every deterministic gate.
+ */
+function preflightTool(config, ctx) {
+  return {
+    name: 'polish_preflight',
+    description: '投稿前一键体检：把确定性检查合成一个结论。一次调用跑 lint（写作门）、refs（交叉引用）、math（公式符号）、template（章节结构）、rubric（评分点）、trace（AI 痕迹）、grammar（英文用法），可选 bib（文献库，传 bib 路径）；统一 pass/warn/fail 与 0-100 准备度，给出阻断项与按优先级排序的待修清单。阻断策略：lint FAIL、refs 高危、bib FAIL 必阻断；math/template 的风险只在 strict=true 时阻断（记号和章节顺序可能是有意的）；rubric/trace/grammar 永远只是建议。纯本地零 token、只读，write=true 时把 Markdown 报告写到 .dsh-paper-polish/preflight-<时间>.md。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      bib: { type: 'string', description: 'Optional .bib path; enables the bib check and the unused/missing-key cross-check.' },
+      template: { type: 'string', enum: ['cumcm', 'mcm', 'generic'], description: 'Rubric/template profile; default cumcm.' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
+      strict: { type: 'boolean', description: 'Promote math/template risk to blocking; default false.' },
+      checks: { type: 'array', items: { type: 'string' }, description: `Subset of checks to run: ${PREFLIGHT_CHECKS.join(', ')}.` },
+      write: { type: 'boolean', description: 'Save the Markdown report under .dsh-paper-polish/; default false.' },
+      markdown: { type: 'boolean', description: 'Include the Markdown report in the response; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          score: { type: 'integer' },
+          checks: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              status: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+              blocking: { type: 'boolean' },
+              summary: { type: 'string' },
+              top: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              stats: { type: 'object', additionalProperties: true },
+            },
+          } },
+          blockers: { type: 'array', items: { type: 'string' } },
+          advisories: { type: 'array', items: { type: 'string' } },
+          todo: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          markdown: { type: 'string' },
+          path: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`PREFLIGHT: ${v.error}`])
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN', fail: '‼ FAIL' }[v.verdict] ?? v.verdict
+        const mark = { pass: '✓', warn: '⚠', fail: '‼' }
+        return text([
+          `${badge} — 投稿前体检 · ${v.source ?? ''} · 准备度 ${v.score ?? 0}/100`,
+          `检查 ${v.stats?.checks ?? 0}：pass ${v.stats?.pass ?? 0} / warn ${v.stats?.warn ?? 0} / fail ${v.stats?.fail ?? 0}`,
+          ...(v.checks ?? []).map(c => `  ${mark[c.status] ?? '·'} ${c.label}${c.blocking ? '（阻断）' : ''} — ${c.summary}`),
+          (v.todo ?? []).length > 0 ? `待修：\n${v.todo.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '无待修项。',
+          v.path ? `报告已写入 ${v.path}` : '',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'PREFLIGHT')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'fail', score: 0, checks: [], blockers: [], advisories: [], todo: [], note: '', stats: {}, source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      let bib = ''
+      if (typeof args?.bib === 'string' && args.bib !== '') {
+        const other = await loadSource(ctx, { file: args.bib }, exec, 'PREFLIGHT')
+        if (other.error !== undefined) {
+          return { ok: false, verdict: 'fail', score: 0, checks: [], blockers: [], advisories: [], todo: [], note: '', stats: {}, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', error: `读取 ${args.bib} 失败：${other.error}` }
+        }
+        bib = other.raw
+      }
+      const out = runPreflight(loaded.raw, {
+        format: loaded.format ?? 'tex',
+        template: args?.template ?? 'cumcm',
+        strict: args?.strict === true,
+        checks: Array.isArray(args?.checks) ? args.checks.filter(x => typeof x === 'string') : undefined,
+        bib,
+      })
+      const markdown = renderPreflight(out, loaded.source || '(inline)')
+      let path = ''
+      if (args?.write === true) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.error === undefined) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+          const target = `.dsh-paper-polish/preflight-${stamp}.md`
+          const written = await writeText(join(where.cwd, target), markdown)
+          if (written.ok) path = target
+          else return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', markdown, path: '', error: `报告写入失败：${written.error}` }
+        }
+      }
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', ...(args?.markdown === false ? {} : { markdown }), path, error: '' }
+    },
+  }
+}
+
+/**
  * Register tools, the always-on loop section, and the on-demand skill.
  * @param {object} ctx - Cordis host context.
  * @param {object} [config] - bundle row config (the patch layer wins over defaults).
@@ -3515,6 +3616,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(captionTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_caption tool')
   ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
   ctx.effect(() => ctx.tools.register(withSanitize(grammarTool(cfg, ctx))), 'paper-polish: polish_grammar tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(preflightTool(cfg, ctx))), 'paper-polish: polish_preflight tool')
 
   if (cfg.guidance) {
     ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')

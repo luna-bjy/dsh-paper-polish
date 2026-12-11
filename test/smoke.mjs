@@ -149,11 +149,11 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts twenty-seven tools, one section, one skill', () => {
+await record('mounts twenty-eight tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
     'polish_glossary', 'polish_gpt', 'polish_grammar', 'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math',
-    'polish_models', 'polish_pipeline', 'polish_queue', 'polish_refs', 'polish_review', 'polish_rewrite',
+    'polish_models', 'polish_pipeline', 'polish_preflight', 'polish_queue', 'polish_refs', 'polish_review', 'polish_rewrite',
     'polish_rubric', 'polish_scan', 'polish_template', 'polish_trace', 'polish_translate', 'polish_versions',
     'polish_vocab',
   ])
@@ -189,6 +189,17 @@ await record('grammar flags an article error and renders the verdict', async () 
   assert.equal(out.error, '')
   const rendered = tool.output.render({}, out)
   assert.match(rendered[0].text, /WARN/, rendered[0].text.slice(0, 120))
+})
+
+await record('preflight reduces a lint failure to one verdict', async () => {
+  const tool = tools.find(t => t.name === 'polish_preflight')
+  const out = await tool.execute({ text: 'Accuracy improved by 5% overall.', format: 'tex', checks: ['lint'] }, {})
+  assert.equal(out.verdict, 'fail')
+  assert.ok(out.blockers.includes('lint'), JSON.stringify(out.blockers))
+  assert.ok(out.todo.length >= 1, JSON.stringify(out.todo))
+  assert.equal(out.error, '')
+  const rendered = tool.output.render({}, out)
+  assert.match(rendered[0].text, /FAIL/, rendered[0].text.slice(0, 120))
 })
 
 await record('every tool honours the output contract', () => {

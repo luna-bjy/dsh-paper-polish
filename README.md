@@ -38,6 +38,7 @@
 | `polish_pipeline` | 整篇流水线 | 分单元 → 判类型分发路由 → 术语表 + preset 注入 → 逐单元云端改写各自过守卫 → 跨节术语统一 → 产出 `.polished` + `.polish-report.md` + `.polish-panel.html`；术语有冲突时返回 `blocked-conflict` 且不花 token；写完自动存快照并更新段落看板；`remaining` 支持续跑 |
 | `polish_versions` | 快照与逐段审核看板 | `list` 浏览历史快照（时间戳 + 改动报告）、`save` 手动快照、`restore` 回退（默认写恢复副本，`overwrite=true` 先自动快照当前内容再覆盖原件）、`states` 读看板（可按状态筛选）、`set` 批量标注 待审核/已采纳/已驳回/待重写。索引存 `.dsh-paper-polish/versions.json`，正文块存 `.dsh-paper-polish/snapshots/<sha>.txt`（按内容去重，每文件留 40 份） |
 | `polish_bib` | 文献库（.bib）体检 | 规则取自 biblint 的 `check` / `dups`：重复键、按条目类型缺必填字段、同条目字段重复、条目括号未闭合、`year` 非四位整数、页码单连字符或倒置、`author` 里写 et al、`$` 奇偶不配对、`@string` 重名、标题重复（忽略大小写/标点/虚词）；传 `tex` / `texFile` 交叉检查“`\cite` 了但库里没有”与“库里有却没人引”。只读，不改 .bib |
+| `polish_preflight` | 投稿前一键体检 | 一次调用跑 lint / refs / math / template / rubric / trace / grammar（可选 bib），统一成 `pass / warn / fail` 与 0–100 准备度；阻断只看 lint FAIL、refs 高危、bib FAIL，math/template 的风险仅 `strict=true` 才阻断；输出 `blockers` / `advisories` / 按优先级排序的 `todo`，`write=true` 落 `.dsh-paper-polish/preflight-<时间>.md` |
 
 ## 快照与逐段审核（P1）
 
@@ -424,10 +425,22 @@ LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，�
 校准：干净学术段落零命中；中文稿基本不触发（规则以英文词形为锚）；`\cite{a,b}`、`$a apple$`、行内代码都不会误报。`test/grammar.mjs` 58 断言，覆盖每类规则的命中与放行两侧。
 
 
+### 投稿前体检：`polish_preflight`（v1.19.0）
+
+到 v1.18 插件有 27 个工具，但用户真正想问的只有一句“能不能投”。此前得分别调 lint、refs、math、template、rubric、trace、grammar、bib，再自己把八套结论词（pass/warn/fail、clean/warn/risk、分数、empty）对齐——这一步现在由 `polish_preflight` 负责：
+
+- **一次调用跑完 8 项确定性检查**，`checks` 可只跑子集；传 `bib` 才跑文献库
+- **统一结论**：`pass / warn / fail` + 0–100 准备度（阻断 −12、建议 −2，纯算术、可解释）
+- **阻断策略是刻意收窄的**：只有 lint FAIL（机械硬伤会排出坏 PDF）、refs 高危（断链/重标签是错内容）、bib FAIL（重复键/未闭合直接编译失败）算阻断；math 的未定义符号、template 的章节顺序默认只算建议——这两类经常是有意为之，默认阻断会变成“狼来了”；`strict=true` 可把它们升级为阻断
+- **输出可执行**：`blockers` / `advisories` / 按优先级排序的 `todo`，每条带行号与修法；`write=true` 落一份 Markdown 报告
+
+不新增任何启发式：rubric、trace、grammar 的分数原样透传，preflight 只做归约。`test/preflight.mjs` 34 断言，覆盖通过/三类阻断/建议项/strict 升级/子集/缺 bib/空稿/JSON 无损与 Markdown 渲染。全量 14 套件 **636 断言全绿**。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
-- `node test/smoke.mjs` → 24 passed（挂载 **27 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
+- `node test/smoke.mjs` → 25 passed（挂载 **28 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
 - `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
 - `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
@@ -439,6 +452,7 @@ LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，�
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
+- `node test/preflight.mjs` → 34 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 - 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
 - 落盘通道：插件用 Node `fs`（原子 tmp+rename）写自己的工作区子目录 `.dsh-paper-polish/`，不覆盖任何既有文件。Host 的 `ctx.fs` 是带审批的工具通道，插件直接用它写盘会被沙箱按 `workspace-write` 拒绝，因此不采用
