@@ -224,6 +224,9 @@ window.__ModuleLoader__.load({
                 kpi('改写段数', `${data.overview.rewritten}/${data.overview.units}`),
                 kpi('待重写', data.overview.flagged, data.overview.flagged > 0 ? verdictColor('fail') : verdictColor('pass')),
                 kpi('遗留待办', data.todos.length, data.todos.length > 0 ? verdictColor('warn') : verdictColor('pass')),
+                ...(data.preflight?.verdict !== undefined && data.preflight.verdict !== '未检查'
+                  ? [kpi('投稿准备度', `${data.preflight.score}/100`, verdictColor(data.preflight.verdict))]
+                  : []),
               ]),
 
               h('div', { style: { marginTop: 10, fontSize: 12, fontWeight: 600 } }, '成本与缓存'),
@@ -300,6 +303,17 @@ window.__ModuleLoader__.load({
               row('评分点覆盖',
                 h('div', { style: track }, fill(data.scanners.rubric.score, data.scanners.rubric.score >= 80 ? verdictColor('pass') : data.scanners.rubric.score >= 55 ? verdictColor('warn') : verdictColor('fail'))),
                 `${data.scanners.rubric.score}/100 · 缺 ${data.scanners.rubric.requiredMissing} 项`),
+              ...(data.preflight?.verdict !== undefined && data.preflight.verdict !== '未检查'
+                ? [
+                  row('投稿前体检',
+                    h('div', { style: track }, fill(data.preflight.score, verdictColor(data.preflight.verdict))),
+                    `${data.preflight.verdict.toUpperCase()} · ${data.preflight.score}/100 · 阻断 ${data.preflight.blocking.length} · 建议 ${data.preflight.advisory.length}`),
+                  data.preflight.blocking.length > 0
+                    ? h('div', { style: { fontSize: 11, marginTop: 4, color: verdictColor('fail') } },
+                      `阻断项：${data.preflight.blocking.join('、')} · 见 polish_preflight 的 todo 逐条修`)
+                    : null,
+                ]
+                : []),
 
               data.terms.events > 0 || data.terms.entries > 0
                 ? h('div', { style: { marginTop: 10 } },

@@ -99,6 +99,7 @@ const data = collectAudit({
   refs: { verdict: 'warn', stats: { labels: 2, referenced: 0, figures: 1, tables: 1, captions: 1, bibitems: 2, cited: 0, high: 1 }, findings: [{ severity: 'high', where: '行 22', kind: 'equation_gap', target: '式(3)', detail: '虚引' }] },
   trace: { score: 42, verdict: 'medium', stats: { sentences: 30, risky: 4, lengthCV: 0.31 }, hotspots: [{ line: 7, risk: 60, flags: ['cliche'], text: '综上所述' }] },
   rubric: { template: 'cumcm', templateLabel: '国赛', score: 50, stats: { requiredMissing: 2 }, missing: [{ label: '灵敏度分析', required: true }], todos: ['【必补】灵敏度分析'] },
+  preflight: { verdict: 'warn', score: 88, blockers: [], advisories: ['template'], checks: [{ id: 'template', status: 'warn', blocking: false, summary: '缺章 8' }], todo: ['[章节结构] 缺章 8'] },
   artifacts: ['paper.polished.tex'],
 })
 
@@ -120,7 +121,8 @@ ok('residual boilerplate raises a warning',
   data.warnings.some(line => line.includes('空转评价') && line.includes('polish_humanize')), JSON.stringify(data.warnings))
 ok('boilerplate examples are carried through', data.humanize.examples[0].text === '具有良好的应用前景')
 ok('scanner findings are split by severity', data.scanners.math.high.length === 1 && data.scanners.refs.high === 1)
-ok('todos merge caller and rubric items', data.todos.includes('灵敏度分析') || data.todos.length >= 1, JSON.stringify(data.todos))
+ok('todos merge caller, rubric and preflight items', data.todos.includes('【必补】灵敏度分析') && data.todos.includes('[章节结构] 缺章 8'), JSON.stringify(data.todos))
+ok('preflight verdict and readiness reach the board', data.scanners.preflight.verdict === 'warn' && data.scanners.preflight.score === 88 && data.stats.preflightVerdict === 'warn' && data.stats.preflightScore === 88, JSON.stringify(data.stats))
 ok('warnings name the actionable blockers',
   data.warnings.some(line => line.includes('术语表')) && data.warnings.some(line => line.includes('待重写')),
   JSON.stringify(data.warnings))
@@ -131,7 +133,7 @@ lossless(data, 'measured audit')
 // ------------------------------------------- single source of truth behaviour
 const rendered = renderAudit(data)
 ok('the report renders every measured group', rendered.sections.length >= 10, String(rendered.sections.length))
-for (const needle of ['12000', '60%', 'YOLOv8', '赋能', 'low_retention×2', '符号 Z 未定义', '式(3)', '42/100', '50/100', '灵敏度分析', '人味分：54', '具有良好的应用前景']) {
+for (const needle of ['12000', '60%', 'YOLOv8', '赋能', 'low_retention×2', '符号 Z 未定义', '式(3)', '42/100', '50/100', '灵敏度分析', '人味分：54', '具有良好的应用前景', '投稿前体检', '88/100', 'template=WARN']) {
   ok(`report text carries the measured ${needle}`, rendered.markdown.includes(needle), rendered.markdown.slice(0, 160))
 }
 

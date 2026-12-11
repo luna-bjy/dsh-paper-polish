@@ -206,5 +206,19 @@ ok('audit stats expose lintVerdict/lintFail', au.stats.lintVerdict === failLint.
 const auClean = buildAudit({ source: 'x.tex', format: 'tex', lint: clean, spend: { calls: 0 }, cache: {} })
 ok('a PASS lint does not add a 写作门 warning', clean.verdict === 'pass' && !auClean.warnings.some(w => w.includes('写作门')), JSON.stringify(auClean.warnings))
 
+// ------------------------------------------------- 9. preflight reaches the audit
+const { runPreflight } = await import('../lib/preflight.js')
+const pfFail = runPreflight(MESSY, { format: 'tex', checks: ['lint'] })
+const auPf = buildAudit({ source: 'paper.tex', format: 'tex', lint: failLint, preflight: pfFail, spend: { calls: 0 }, cache: {} })
+const pfSection = auPf.sections.find(s => s.title === '投稿前体检')
+ok('audit report carries a 投稿前体检 section', pfSection !== undefined, JSON.stringify(auPf.sections.map(s => s.title)))
+ok('preflight section reports verdict and readiness', pfSection?.lines.join(' ').includes(pfFail.verdict.toUpperCase()) && pfSection?.lines.join(' ').includes(`${pfFail.score}/100`), pfSection?.lines.join(' | '))
+ok('audit stats expose preflight verdict/score/blockers', auPf.stats.preflightVerdict === pfFail.verdict && auPf.stats.preflightScore === pfFail.score && auPf.stats.preflightBlocking === pfFail.blockers.length, JSON.stringify(auPf.stats))
+ok('preflight todos flow into audit todos', pfFail.todo.every(t => auPf.stats.todos >= pfFail.todo.length && auPf.markdown.includes(t)), JSON.stringify(auPf.stats))
+ok('preflight folds the lint warning instead of duplicating it', auPf.warnings.some(w => w.includes('投稿前体检')) && !auPf.warnings.some(w => w.includes('交付前写作门 FAIL')), JSON.stringify(auPf.warnings))
+const pfClean = runPreflight(CLEAN, { format: 'txt', checks: ['lint', 'grammar'] })
+const auPfClean = buildAudit({ source: 'clean.txt', format: 'txt', preflight: pfClean, spend: { calls: 0 }, cache: {} })
+ok('a PASS preflight adds no blocking warning', !auPfClean.warnings.some(w => w.includes('投稿前体检')), JSON.stringify(auPfClean.warnings))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

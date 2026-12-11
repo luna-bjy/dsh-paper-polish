@@ -1132,6 +1132,7 @@ function pipelineTool(config, ctx, llm) {
           conflicts: { type: 'array', items: { type: 'object', additionalProperties: true } },
           snapshot: { type: 'string' },
           lint: { type: 'object', additionalProperties: true },
+          preflight: { type: 'object', additionalProperties: true },
           normalized: { type: 'array', items: { type: 'object', additionalProperties: true } },
           guard: { type: 'object', additionalProperties: true },
           records: { type: 'array', items: { type: 'object', additionalProperties: true } },
@@ -1168,6 +1169,7 @@ function pipelineTool(config, ctx, llm) {
           ...(value.artifacts ?? []).map(row => `产物：${row}`),
           value.snapshot ? `快照：${value.snapshot} · 段落状态已写入看板（polish_versions action=states）` : '',
           value.lint ? `交付门（polish_lint 成稿）：${value.lint.verdict.toUpperCase()} · FAIL ${value.lint.fail} / WARN ${value.lint.warn} · LaTeX未转义 ${value.lint.latexUnescaped} · 全角混拉丁 ${value.lint.fullwidthInLatin} · 无数据强断 ${value.lint.hedgeNoData}${value.lint.todos?.length ? `｜待修：${value.lint.todos.slice(0, 3).join('；')}` : ''}` : '',
+          value.preflight ? `投稿前体检：${value.preflight.verdict.toUpperCase()} · 准备度 ${value.preflight.score}/100 · 阻断 ${value.preflight.blockers.join('、') || '无'} · 建议 ${value.preflight.advisories.join('、') || '无'}${value.preflight.todo.length ? `｜优先修：${value.preflight.todo.slice(0, 2).join('；')}` : ''}` : '',
           `spend: ${value.spend?.calls ?? 0} calls (${value.spend?.inputTokens ?? 0} in / ${value.spend?.outputTokens ?? 0} out)`,
         ])
       },
@@ -1214,6 +1216,14 @@ function pipelineTool(config, ctx, llm) {
               hedgeNoData: lr.stats.hedgeNoData,
               gptScore: lr.stats.gptScore,
               todos: lr.todos.slice(0, 8),
+            }
+            const pf = runPreflight(body, { format: out.format ?? 'tex', template: args?.template ?? config.preset })
+            out.preflight = {
+              verdict: pf.verdict,
+              score: pf.score,
+              blockers: pf.blockers,
+              advisories: pf.advisories,
+              todo: pf.todo.slice(0, 8),
             }
           } catch {
             // no polished copy on disk yet, so nothing to snapshot or lint
@@ -2213,7 +2223,8 @@ function auditTool(config, ctx, llm) {
         const s = value.stats ?? {}
         return text([
           `AUDIT — ${value.source ?? ''} · 调用 ${s.calls} 次 ${s.tokensIn} in / ${s.tokensOut} out · 缓存命中 ${s.cacheHitRate ?? '—'}% · 改写 ${s.rewritten} 段 · ⚑ ${s.flagged}`,
-          `守卫 pass ${s.guardPass ?? ''}${s.guardFail !== undefined ? ` / fail ${s.guardFail}` : ''} · 数学 ${s.mathVerdict || '—'} · 引用 ${s.refsVerdict || '—'} · 痕迹 ${s.traceScore ?? '—'} · 评分点 ${s.rubricScore ?? '—'} · 写作门 ${s.lintVerdict || '—'}${s.lintFail ? `（FAIL ${s.lintFail}）` : ''} · 待办 ${s.todos}`,
+          `守卫 pass ${s.guardPass ?? ''}${s.guardFail !== undefined ? ` / fail ${s.guardFail}` : ''} · 数学 ${s.mathVerdict || '—'} · 引用 ${s.refsVerdict || '—'} · 痕迹 ${s.traceScore ?? '—'} · 评分点 ${s.rubricScore ?? '—'} · 写作门 ${s.lintVerdict || '—'}${s.lintFail ? `（FAIL ${s.lintFail}）` : ''}`,
+          `投稿前体检 ${s.preflightVerdict || '—'} · 准备度 ${s.preflightScore ?? '—'}/100 · 阻断 ${s.preflightBlocking ?? 0} · 待办 ${s.todos}`,
           ...value.sections.map(section => `## ${section.title}\n${section.lines.map(line => `  ${line}`).join('\n')}`),
           value.warnings.length > 0 ? `注意：\n${value.warnings.map(line => `  ⚠ ${line}`).join('\n')}` : '',
           value.path ? `已写出：${value.path}` : '',
@@ -2785,6 +2796,7 @@ async function collectRoundAudit(cwd, config, options = {}) {
   const refsResult = scan ? checkRefs(loaded.raw, { format: loaded.format, files: await listWorkspaceFiles(cwd) }) : undefined
   const trace = scan ? traceScore(loaded.raw, {}) : undefined
   const lint = scan ? lintText(loaded.raw, { format: loaded.format }) : undefined
+  const preflight = scan ? runPreflight(loaded.raw, { format: loaded.format, template: options.template ?? config.preset }) : undefined
   const rubric = scan ? auditRubric(loaded.raw, { template: options.template, format: loaded.format, mathReport: math }) : undefined
   // Human-voice measurement is local and deterministic, so the board and the report can
   // carry it without spending a token.
@@ -2817,6 +2829,7 @@ async function collectRoundAudit(cwd, config, options = {}) {
     ...(refsResult === undefined ? {} : { refs: refsResult }),
     ...(trace === undefined ? {} : { trace }),
     ...(lint === undefined ? {} : { lint }),
+    ...(preflight === undefined ? {} : { preflight }),
     ...(rubric === undefined ? {} : { rubric }),
     ...(voice === undefined ? {} : { humanize: voice }),
     durationMs: spend.ms > 0 ? spend.ms : undefined,
