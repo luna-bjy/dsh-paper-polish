@@ -1,0 +1,13 @@
+{
+  "id": "legit-acronym-english-units-exempt",
+  "kind": "false-positive",
+  "probe": "english",
+  "rule": "acronym_unexpanded",
+  "format": "txt",
+  "family": "legit-acronym",
+  "input": "We measured the pH at 310 K with 0.1 mol NaCl. The CNN (Convolutional Neural Network) baseline runs on GPU and CPU clusters over the IEEE split.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "单位符号（K、mol、pH）与通用硬件/学会缩写本就无需展开，带全称的 CNN 也已解释，不该判「首次出现未给全称」。",
+  "addedIn": "v1.28",
+  "source": "lib/english.js ACRONYM_EXEMPT 表 + 只匹配 2–6 连续大写字母"
+}

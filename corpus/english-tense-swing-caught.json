@@ -1,0 +1,13 @@
+{
+  "id": "english-tense-swing-caught",
+  "kind": "false-negative",
+  "probe": "english",
+  "rule": "tense_mixed",
+  "format": "tex",
+  "family": "english-catch",
+  "input": "\\section{Methods}\nWe trained the model on five seeds. We use the same split for every dataset. The setup is fixed across runs. We evaluated all baselines under this setting.",
+  "expected": { "finds": true },
+  "why": "方法段现在时（use / is）与过去时（trained / evaluated）对半混写，是真要统一的地方，白名单不该把它一起放过。",
+  "addedIn": "v1.28",
+  "source": "test/english.mjs「mixed tense in Methods is flagged」"
+}

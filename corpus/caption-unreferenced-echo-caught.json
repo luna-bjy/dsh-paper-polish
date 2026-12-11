@@ -1,0 +1,13 @@
+{
+  "id": "caption-unreferenced-echo-caught",
+  "kind": "false-negative",
+  "probe": "caption",
+  "rule": "unreferenced_caption",
+  "format": "tex",
+  "family": "caption-hygiene",
+  "input": "\\section{Results}\nWe report the outcomes of our experiments in this section.\n\\begin{figure}\n\\caption{\\textbf{Rainfall trends.} Precipitation and humidity vary over the watershed during the monsoon season.}\n\\label{fig:rain}\n\\end{figure}",
+  "expected": { "finds": true, "includeIds": ["caption_term_drift"] },
+  "why": "题注存在却没被正文 \\ref 引用、且主题词与正文零重合，是图表与正文脱节的硬信号，必须同时报出。",
+  "addedIn": "v1.28",
+  "source": "test/caption.mjs「an unreferenced caption is flagged」「caption term drift is flagged」"
+}

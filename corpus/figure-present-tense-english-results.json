@@ -1,0 +1,13 @@
+{
+  "id": "figure-present-tense-english-results",
+  "kind": "false-positive",
+  "probe": "english",
+  "rule": "tense_mixed",
+  "format": "tex",
+  "family": "figure-present-tense",
+  "input": "\\section{Results}\nAccuracy improved from 70 to 81. Table 1 shows the per-class scores. Latency decreased by 12 percent. These results indicate a clear trend.",
+  "expected": { "finds": false, "mustNotInclude": ["tense_mixed"] },
+  "why": "Results 段里指示句（Table 1 shows / These results indicate）天然是现在时，与过去时的实验陈述并存不算时态摇摆。",
+  "addedIn": "v1.28",
+  "source": "lib/english.js DEICTIC_PRESENT 白名单 + test/english.mjs「deictic present in Results is not flagged」"
+}

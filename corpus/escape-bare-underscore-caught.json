@@ -1,0 +1,13 @@
+{
+  "id": "escape-bare-underscore-caught",
+  "kind": "false-negative",
+  "probe": "lint",
+  "rule": "latex_underscore",
+  "format": "tex",
+  "family": "escape-bare-chars",
+  "input": "We stored user_name = admin in the config table and logged session_id for each request.",
+  "expected": { "finds": true, "minSeverity": "fail" },
+  "why": "正文里的标识符 user_name / session_id 是真需要 \\_ 或 \\texttt{} 的裸下标符，将来修引用键掩码时不能把它们一起豁免掉。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs messy 样本 + 与 latex-masking-citekey-underscore 成对（豁免边界必须可测）"
+}

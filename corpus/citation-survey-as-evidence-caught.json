@@ -1,0 +1,13 @@
+{
+  "id": "citation-survey-as-evidence-caught",
+  "kind": "false-negative",
+  "probe": "citation",
+  "rule": "survey_as_evidence",
+  "format": "txt",
+  "family": "citation-number",
+  "input": "According to [3], the method proves state-of-the-art accuracy on the benchmark.",
+  "expected": { "finds": true, "minSeverity": "high" },
+  "why": "[3] 已被标为综述，却被写成原始实证证据，且用 proves 拔高——键号豁免只豁免「数字」，这类必须判 high。",
+  "addedIn": "v1.28",
+  "source": "test/citation.mjs「survey written as empirical evidence is high severity」"
+}

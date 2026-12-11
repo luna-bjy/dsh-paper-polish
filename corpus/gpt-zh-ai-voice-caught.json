@@ -1,0 +1,13 @@
+{
+  "id": "gpt-zh-ai-voice-caught",
+  "kind": "false-negative",
+  "probe": "gpt",
+  "rule": "zh_noteworthy",
+  "format": "txt",
+  "family": "gpt-register",
+  "input": "值得注意的是，该方法不仅提高了效率，更能增强参与度。通过赋能业务闭环打造新势能，从理论到实践均表现优异。总而言之，该研究具有重要意义。",
+  "expected": { "finds": true, "includeIds": ["zh_buzzword", "zh_bujin_geng", "zh_zongjie"] },
+  "why": "中文 AI 腔自成一支：值得注意/不仅…更/赋能闭环/总而言之必须各自命中，不能因为英文 regex 打不到就判这篇干净。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs「all four requested Chinese tells fire」"
+}

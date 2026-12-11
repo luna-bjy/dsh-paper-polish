@@ -1,0 +1,13 @@
+{
+  "id": "zh-syntax-agentless-caught",
+  "kind": "false-negative",
+  "probe": "scan",
+  "rule": "agentless",
+  "format": "txt",
+  "family": "zh-syntax",
+  "input": "通过实验使该方法的准确率提高了，但没有给出样本量。",
+  "expected": { "finds": true },
+  "why": "「通过实验使…」吞掉施事主语，是最典型的中文无主句，必须仍判 high。",
+  "addedIn": "v1.28",
+  "source": "test/selftest.mjs「Chinese scan flags … the agentless construction」"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "stacking-gate-lone-signal-caps-at-warn",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "signal_stack",
+  "format": "txt",
+  "family": "stacking-gate",
+  "input": "The estimate is prior dependent, not identified. We report the conditional distribution and never a raw count. That narrowing is not measurement; it is the prior asserting near-equality. The comparison is conditional sensitivity rather than prediction, and the quantiles are observed, not inferred.",
+  "expected": { "finds": false, "verdict": "warn", "includeIds": ["gpt_structure"], "mustNotInclude": ["signal_stack"] },
+  "why": "单一软信号（GPT 句式分高）最多只能 WARN：孤证不是证据，把干净人稿判 FAIL 是这套门最贵的误报。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs「lone gpt signal caps at warn, never fail」"
+}

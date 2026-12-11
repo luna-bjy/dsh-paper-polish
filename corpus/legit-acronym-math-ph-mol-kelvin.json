@@ -1,0 +1,13 @@
+{
+  "id": "legit-acronym-math-ph-mol-kelvin",
+  "kind": "false-positive",
+  "probe": "math",
+  "rule": "unit_unknown",
+  "format": "tex",
+  "family": "legit-acronym",
+  "input": "The pH was 5.6 at 298 K with 0.1 mol L$^{-1}$ NaCl stirred for 2 h before sampling.",
+  "expected": { "finds": false, "mustNotInclude": ["unit_unknown", "unit_inconsistent"] },
+  "why": "pH 不是数字后的单位串，K / mol / h 都在常用单位表内，混排不该被当成可疑单位或量纲冲突。",
+  "addedIn": "v1.28",
+  "source": "lib/math.js collectUnits + FAMILIES 表（chemical/bio 稿件实测）"
+}

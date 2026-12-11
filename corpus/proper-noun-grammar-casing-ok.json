@@ -1,0 +1,13 @@
+{
+  "id": "proper-noun-grammar-casing-ok",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "proper_noun_case",
+  "format": "txt",
+  "family": "proper-noun",
+  "input": "We publish code on GitHub with LaTeX, PyTorch, NumPy and MATLAB; the pipeline runs on CUDA under Linux and Windows.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "大小写正确的工具名必须整体静默：GitHub/PyTorch/NumPy/MATLAB/CUDA 都各自匹配规范写法，不该被按不区分大小写的词表误判成小写专名。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs「correct casing stays quiet」"
+}

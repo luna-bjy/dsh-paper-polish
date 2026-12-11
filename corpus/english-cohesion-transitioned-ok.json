@@ -1,0 +1,13 @@
+{
+  "id": "english-cohesion-transitioned-ok",
+  "kind": "false-positive",
+  "probe": "english",
+  "rule": "paragraph_cohesion",
+  "format": "txt",
+  "family": "cohesion",
+  "input": "The model was trained on five seeds. The same split was used for every dataset.\n\nHowever, latency remained high in the first setting. This pattern was stable across runs.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "第二段以 However 起头已把读者从前段带过来，衔接检查不能因为主题词重合度低就判段落断裂。",
+  "addedIn": "v1.28",
+  "source": "test/english.mjs「transitioned paragraphs pass cohesion」+ lib/english.js TRANSITION 白名单"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "state-word-gpt-adjective-pile",
+  "kind": "false-positive",
+  "probe": "gpt",
+  "rule": "adjective_pile",
+  "format": "txt",
+  "family": "state-word",
+  "input": "Our detector matches the state-of-the-art baseline at 91.4% mAP on COCO and runs at 40 ms per frame on one GPU.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "state-of-the-art 在这里是有对比对象、有数值的技术术语，不是「先进/强大」式营销形容词堆叠。",
+  "addedIn": "v1.28",
+  "source": "lib/gpt.js GPT_SYNTAX 形容词表（含 state-of-the-art）",
+  "knownIssue": "带连字符的 state-of-the-art 仍进 marketing 形容词表并计一次命中（score 13/clean，尚未抬高判定，但按词表设计它是术语而非套话）。最小复现 gptSignature(\"Our detector matches the state-of-the-art baseline at 91.4% mAP.\").signals 含 adjective_pile。修法是给「紧跟基线/数值语境的 state-of-the-art」加豁免，或把它降到需要与其余营销词共现才计数。"
+}

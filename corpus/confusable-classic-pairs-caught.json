@@ -1,0 +1,13 @@
+{
+  "id": "confusable-classic-pairs-caught",
+  "kind": "false-negative",
+  "probe": "grammar",
+  "rule": "discuss_about",
+  "format": "txt",
+  "family": "confusable-and-doubled",
+  "input": "Its a strong baseline. We discuss about the design. Despite of the cost, we ship it. We need alot of memory. The set is comprised of ten items.",
+  "expected": { "finds": true, "includeIds": ["its_it_is", "despite_of", "alot", "comprise_of"] },
+  "why": "豁免只针对 had/that 这类合法重复；its/it's、discuss about、despite of、alot、comprised of 这些经典错法必须各自命中。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs confusables 全表断言"
+}

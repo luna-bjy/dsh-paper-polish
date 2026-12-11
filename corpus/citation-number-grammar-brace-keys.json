@@ -1,0 +1,13 @@
+{
+  "id": "citation-number-grammar-brace-keys",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "missing_space_after_punct",
+  "format": "tex",
+  "family": "citation-number",
+  "input": "The results,however, differ across sites. We use LaTeX \\cite{a,b} keys, e.g. in Fig. 3, and i.e. in the appendix.",
+  "expected": { "finds": true, "atMost": 1 },
+  "why": "只有「results,however」是真缺空格；\\cite{a,b} 的逗号与 e.g./Fig. 3 的缩写点都不该各计一处。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs「LaTeX cite keys are not flagged」「abbreviation dots are not flagged」"
+}

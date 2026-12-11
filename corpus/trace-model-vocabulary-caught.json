@@ -1,0 +1,13 @@
+{
+  "id": "trace-model-vocabulary-caught",
+  "kind": "false-negative",
+  "probe": "trace",
+  "rule": "模型偏好动词",
+  "format": "txt",
+  "family": "trace-catch",
+  "input": "As is well known, deep learning plays a crucial role in modern AI. Moreover, we delve into the robust scalable pipeline. It is worth noting that this novel approach delivers improvements.",
+  "expected": { "finds": true, "includeIds": ["万能谓语", "引导语空洞", "营销形容词", "自封新颖", "评价无数据"] },
+  "why": "delve / plays a crucial role / it is worth noting 这类高频机器词必须逐个计进信号表，且「delivers improvements」没有数字要记评价无数据。",
+  "addedIn": "v1.28",
+  "source": "lib/trace.js LEXICAL 表（实测 score 51，signals 覆盖 6 类）"
+}

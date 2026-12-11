@@ -8,6 +8,8 @@ import assert from 'node:assert/strict'
 import { cloudRewrite, cloudReview, cloudStatus } from '../lib/revise.js'
 import { parseJsonObject, chunkText, spendNow, forgetCatalog, forgetResults, selectRoutes } from '../lib/cloud.js'
 import { resolveConfig } from '../index.js'
+import { renderPanel, panelFromRewrite, panelFromDeGpt } from '../lib/panel.js'
+import { GPT_TELL_IDS } from '../lib/gpt.js'
 
 const ORIGINAL = '实验表明 YOLOv8 的准确率为 91.4%，比基线提升 5.6 个百分点 [12]。该方法在三个数据集上一致有效。'
 const GOOD = 'YOLOv8 在三个数据集上一致有效，准确率 91.4%，较基线提升 5.6 个百分点 [12]。'
@@ -281,6 +283,130 @@ await record('auto-selection spreads across different strong models', async () =
   assert.ok(models.includes('deepseek-v4-pro'), JSON.stringify(models))
   assert.ok(models.includes('glm-5.4') || models.includes('qwen4-max'), JSON.stringify(models))
   assert.ok(!models.includes('mini-lite') && !models.includes('text-embedding-3'), 'weak/non-text excluded')
+})
+
+// ---------------------------------------------------------------- style regression
+// The fact guard passes both of these rewrites (same numbers, cite and entity),
+// but the GPT-ish one reintroduces "不仅…而且" / "无论…都" / "从…到" scaffolding.
+// Candidate admission must see that as a voice regression, not an improvement.
+const STYLE_BASE = '实验表明 YOLOv8 的准确率为 91.4%，比基线提升 5.6 个百分点 [12]。该方法在三个数据集上一致有效。'
+const STYLE_CLEAN = 'YOLOv8 在三个数据集上一致有效：准确率 91.4%，比基线提升 5.6 个百分点 [12]。'
+const STYLE_GPTISH = '值得注意的是，YOLOv8 不仅达到了 91.4% 的准确率，而且比基线提升 5.6 个百分点 [12]。从实验到应用，其效果都十分显著。总的来说，它在三个数据集上一致有效。'
+
+await record('style regression loses to a clean candidate and is flagged', async () => {
+  forgetCatalog()
+  const llm = fakeLlm([{ id: 'alpha', name: 'Alpha' }],
+    { alpha: [{ provider: 'alpha', id: 'gptish', name: 'G' }, { provider: 'alpha', id: 'clean', name: 'C' }] },
+    options => wrap(options.model === 'gptish' ? STYLE_GPTISH : STYLE_CLEAN))
+  const out = await cloudRewrite(llm, { text: STYLE_BASE, models: ['alpha/gptish', 'alpha/clean'], refine: false }, cfg())
+  assert.equal(out.status, 'ok', JSON.stringify(out).slice(0, 300))
+  assert.equal(out.best, STYLE_CLEAN)
+  assert.equal(out.styleFallback, 0)
+  const bad = out.candidates.find(row => row.route.endsWith('gptish'))
+  const good = out.candidates.find(row => row.route.endsWith('clean'))
+  assert.equal(bad.styleRegressed, true, JSON.stringify(bad.style))
+  assert.ok(bad.style.humanDelta >= 12, `humanDelta=${bad.style.humanDelta}`)
+  assert.ok(bad.style.gptDelta > 0, `gptDelta=${bad.style.gptDelta}`)
+  assert.equal(good.styleRegressed, false)
+  assert.ok(good.score > bad.score, `clean ${good.score} must outrank gptish ${bad.score}`)
+  const option = out.perBlock[0].options.find(row => row.route.endsWith('gptish'))
+  assert.equal(option.styleRejected, true, JSON.stringify(option))
+  assert.ok(option.humanDelta >= 12)
+})
+
+await record('a severely regressed style falls back to the author text', async () => {
+  forgetCatalog()
+  const llm = fakeLlm([{ id: 'alpha', name: 'Alpha' }],
+    { alpha: [{ provider: 'alpha', id: 'gptish', name: 'G' }] },
+    () => wrap(STYLE_GPTISH))
+  const out = await cloudRewrite(llm, { text: STYLE_BASE, variants: 1, models: ['alpha/gptish'], refine: false }, cfg())
+  assert.equal(out.status, 'partial', JSON.stringify(out).slice(0, 280))
+  assert.equal(out.best, STYLE_BASE)
+  assert.equal(out.styleFallback, 1)
+  assert.equal(out.perBlock[0].adopted, false)
+  assert.equal(out.perBlock[0].styleRegressed, true)
+  assert.equal(out.perBlock[0].style.severe, true, JSON.stringify(out.perBlock[0].style))
+  assert.ok(out.perBlock[0].style.humanDelta >= 12)
+  assert.equal(out.style.fallback, 1)
+  assert.equal(out.style.humanDelta, 0, 'the assembled text is the original, so the final delta is zero')
+})
+
+await record('style guard re-runs gptSignature and assess, exposing both axes', async () => {
+  forgetCatalog()
+  const llm = fakeLlm([{ id: 'alpha', name: 'Alpha' }],
+    { alpha: [{ provider: 'alpha', id: 'clean', name: 'C' }] },
+    () => wrap(STYLE_CLEAN))
+  const out = await cloudRewrite(llm, { text: STYLE_BASE, variants: 1, models: ['alpha/clean'] }, cfg())
+  assert.ok(out.style && out.style.before && out.style.after, JSON.stringify(out.style))
+  assert.ok(Number.isFinite(out.style.before.gpt) && Number.isFinite(out.style.before.human))
+  assert.ok(Number.isFinite(out.style.after.gpt) && Number.isFinite(out.style.after.human))
+  assert.equal(out.candidates[0].style.before.human, out.style.before.human)
+})
+
+// ---------------------------------------------------------------- fan-out voice re-ranking
+// Every route is locally de-flavoured before judging, then ranked by net human-voice
+// gain + conservation. Two candidates pass the fact guard: one carries removable
+// em-dashes / tautology (deGpt strips them), the other swaps in GPT tricolons and
+// "not just…but" that the safe pass cannot touch. The de-flavoured one must win even
+// though the model did not claim either was better — that is the whole point.
+await record('fan-out de-flavours each route then ranks by voice gain + conservation', async () => {
+  forgetCatalog()
+  const src = 'The model — trained on 40k samples — reached 91.4% accuracy [12]. Each and every run used the same seed.'
+  const deflavable = src
+  const stiff = 'This is not just a model, but a revolution in training. It is robust, scalable, and efficient across 40k samples, reaching 91.4% accuracy [12]. Each run used the same seed.'
+  const llm = fakeLlm([{ id: 'alpha', name: 'Alpha' }],
+    { alpha: [{ provider: 'alpha', id: 'deflavable', name: 'D' }, { provider: 'alpha', id: 'stiff', name: 'S' }] },
+    options => wrap(options.model === 'deflavable' ? deflavable : stiff))
+  const out = await cloudRewrite(llm, { text: src, models: ['alpha/deflavable', 'alpha/stiff'], refine: false, target: 'en', chunk: false }, cfg())
+  assert.equal(out.status, 'ok', JSON.stringify(out).slice(0, 300))
+  const d = out.candidates.find(row => row.route.endsWith('deflavable'))
+  const s = out.candidates.find(row => row.route.endsWith('stiff'))
+  assert.equal(d.localDeflav.changed, true, JSON.stringify(d.localDeflav))
+  assert.ok(d.localDeflav.edits >= 2, JSON.stringify(d.localDeflav))
+  assert.ok(d.localDeflav.tells.includes('emdash') && d.localDeflav.tells.includes('redundancy'), JSON.stringify(d.localDeflav.tells))
+  assert.equal(s.localDeflav.changed, false, JSON.stringify(s.localDeflav))
+  // Local de-flavouring is reflected in the adopted text: the em-dash is gone even
+  // though the model echoed it verbatim.
+  assert.ok(!out.best.includes(' — '), out.best)
+  assert.ok(d.voiceGain > 0 && s.voiceGain < d.voiceGain, `deflavable ${d.voiceGain} vs stiff ${s.voiceGain}`)
+  assert.ok(d.score > s.score, `${d.score} must outrank ${s.score}`)
+  assert.equal(out.perBlock[0].best, 'alpha/deflavable', JSON.stringify(out.perBlock[0].options))
+  const opt = out.perBlock[0].options.find(row => row.route.endsWith('deflavable'))
+  assert.equal(opt.voiceGain, d.voiceGain)
+  assert.equal(d.style.before.human, out.style.before.human, 'per-route style scores are returned and comparable')
+})
+
+// ---------------------------------------------------------------- changelog & veto
+await record('rewrite returns an auditable per-sentence changes[]', async () => {
+  forgetCatalog()
+  const out = await cloudRewrite(twoRoutes, { text: ORIGINAL }, cfg())
+  assert.equal(out.status, 'ok')
+  assert.ok(out.changes.length >= 1, JSON.stringify(out.changes))
+  assert.ok(out.changes.every(row => row.from && row.to && typeof row.why === 'string' && row.why.length > 2), JSON.stringify(out.changes))
+  assert.ok(out.changes.every(row => GPT_TELL_IDS.has(row.id)), JSON.stringify(out.changes.map(row => row.id)))
+  assert.ok(out.candidates.every(row => Array.isArray(row.changes)))
+  assert.ok(out.perBlock[0].changes.length >= 1, JSON.stringify(out.perBlock[0].changes))
+})
+
+await record('panel carries changelog rows with a veto per row', async () => {
+  forgetCatalog()
+  const out = await cloudRewrite(twoRoutes, { text: ORIGINAL }, cfg())
+  const panel = panelFromRewrite([ORIGINAL], out, { 'alpha/good#1': out.best })
+  const candidate = panel.blocks[0].candidates.find(row => row.route === 'alpha/good')
+  assert.ok(candidate && candidate.changes.length >= 1, JSON.stringify(panel.blocks[0]))
+  const html = renderPanel(panel)
+  assert.match(html, /逐句改动/)
+  assert.match(html, /class="veto"/)
+  assert.match(html, /的改动 #/)
+  assert.match(html, /data-cand="0"/)
+  // The panel ships inline JS; compile (without running) to catch template-literal
+  // escape regressions that would leave the browser with a dead page.
+  const inline = html.match(/<script>([\s\S]*?)<\/script>/)?.[1]
+  assert.ok(inline && inline.length > 100)
+  assert.doesNotThrow(() => new Function(inline))
+  const degptHtml = renderPanel(panelFromDeGpt(ORIGINAL, { changes: out.changes, scoreBefore: 10, scoreAfter: 8 }))
+  assert.match(degptHtml, /class="veto"/)
+  assert.match(degptHtml, /逐句改动/)
 })
 
 const failed = results.filter(line => line.startsWith('FAIL')).length

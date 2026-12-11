@@ -1,0 +1,13 @@
+{
+  "id": "voice-discussion-passive-caught",
+  "kind": "false-negative",
+  "probe": "voice",
+  "rule": "section_passive",
+  "format": "tex",
+  "family": "voice-passive",
+  "input": "\\section{Discussion}\nIt was observed that accuracy improved. It was found that latency was reduced. It was noted that the trend was stable.",
+  "expected": { "finds": true, "minSeverity": "medium" },
+  "why": "讨论段满篇 it was observed/found/noted 掩盖了施事，必须升为 medium 才会在审计里被当成要改的问题。",
+  "addedIn": "v1.28",
+  "source": "test/english.mjs「discussion flag is medium, methods is low」"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "citation-number-lint-hedge",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "hedge_no_data",
+  "format": "tex",
+  "family": "citation-number",
+  "input": "Smith [12] reports a significant gain of 3.5 M parameters over the published baseline, and the trend holds across four seeds.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "引文编号 12 与测量值 3.5 就在强断词附近，量化并不缺失，hedge_no_data 不该判定「结论缺量化」。",
+  "addedIn": "v1.28",
+  "source": "lib/lint.js 第 6 段窗口判定 + test/lint.mjs clean-pass 契约"
+}

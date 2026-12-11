@@ -219,6 +219,43 @@ await record('store refuses paths outside the workspace', async () => {
   assert.equal(await readFile(join(cwd, 'nested/deep/file.txt'), 'utf8'), 'hi')
 })
 
+await record('polish_apply patch action adopts and rolls back single patches', async () => {
+  const { apply } = await import('../index.js')
+  const { deGpt } = await import('../lib/gpt.js')
+  const workspace = await scratch('patches')
+  const tools = []
+  const ctx = {
+    effect: (fn) => { fn() },
+    tools: { register: (def) => { tools.push(def); return () => {} } },
+    systemPrompt: { section: () => () => {} },
+    skills: { register: () => () => {} },
+    llm: { listProviders: () => [], listModels: async () => [], prepareCall: async () => { throw new Error('no model') } },
+    workingDirectory: { async ensure() { return workspace } },
+  }
+  ctx.get = (name) => (name === 'webServer' ? { register: () => {} } : undefined)
+  apply(ctx, {})
+  const applyTool = tools.find(t => t.name === 'polish_apply')
+  assert.ok(applyTool, 'polish_apply registered')
+  const src = 'The model — trained on 40k samples — reached 88.1% accuracy [12]. Each and every run used the same seed.'
+  const patches = deGpt(src, { format: 'txt' }).patches
+  assert.ok(patches.length >= 2, JSON.stringify(patches))
+  const exec = { agent: {} }
+  const adopted = await applyTool.execute({ action: 'patch', text: src, format: 'txt', patches }, exec)
+  assert.equal(adopted.action, 'patch')
+  assert.equal(adopted.error, '', JSON.stringify(adopted).slice(0, 240))
+  assert.equal(adopted.applied, patches.length, JSON.stringify(adopted.patchSkipped))
+  assert.ok(adopted.value.includes('88.1%') && adopted.value.includes('[12]')) // conservation
+  assert.ok(!adopted.value.includes(' — '), adopted.value)
+  // Single-row adoption: only the first patch lands.
+  const single = await applyTool.execute({ action: 'patch', text: src, format: 'txt', patches, adopt: [patches[0].id] }, exec)
+  assert.equal(single.applied, 1, JSON.stringify(single))
+  // Rollback: the tool inverts the supplied forward patches itself.
+  const back = await applyTool.execute({ action: 'patch', text: adopted.value, format: 'txt', patches, rollback: true }, exec)
+  assert.equal(back.error, '', JSON.stringify(back).slice(0, 240))
+  assert.equal(back.value, src, 'rollback must restore the exact original')
+  assert.match(applyTool.output.render({}, adopted)[0].text, /patch\(/)
+})
+
 let failed = 0
 for (const line of results) {
   console.log(line)

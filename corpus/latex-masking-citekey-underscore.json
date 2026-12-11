@@ -1,0 +1,13 @@
+{
+  "id": "latex-masking-citekey-underscore",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "latex_underscore",
+  "format": "tex",
+  "family": "latex-masking",
+  "input": "We follow the transformer setup of \\cite{vaswani2017_attention_is_all} and the encoder of \\cite{devlin2019_bert_pretraining}.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "BibTeX 键名里的下划线是引用键的一部分，不是正文裸下标符，编译不会出错。",
+  "addedIn": "v1.28",
+  "source": "lib/lint.js 掩码契约（maskProtected 目前只遮 $...$，未遮 \\cite/\\ref 键）"
+}

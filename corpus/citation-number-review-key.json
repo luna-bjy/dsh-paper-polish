@@ -1,0 +1,13 @@
+{
+  "id": "citation-number-review-key",
+  "kind": "false-positive",
+  "probe": "citation",
+  "rule": "review_with_number",
+  "format": "txt",
+  "family": "citation-number",
+  "input": "According to [3], accuracy proves high and reaches 91.4% on the held-out split.",
+  "expected": { "finds": false, "mustNotInclude": ["review_with_number"] },
+  "why": "引用键 [3] 不是被引用的数值，句子真正的 91.4% 才是测量；键号不得被读成「综述带具体数字」。",
+  "addedIn": "v1.28",
+  "source": "test/citation.mjs「citation keys are not read as measured numbers」断言"
+}

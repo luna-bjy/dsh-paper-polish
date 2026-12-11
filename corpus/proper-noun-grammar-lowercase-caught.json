@@ -1,0 +1,13 @@
+{
+  "id": "proper-noun-grammar-lowercase-caught",
+  "kind": "false-negative",
+  "probe": "grammar",
+  "rule": "proper_noun_case",
+  "format": "txt",
+  "family": "proper-noun",
+  "input": "We publish code on github and draw the figures in latex with pytorch tensors.",
+  "expected": { "finds": true, "atMost": 3 },
+  "why": "同一句话里 github/latex/pytorch 三处小写都要被抓到，豁免逻辑不能顺手把它们一起放过。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs「github casing flagged」"
+}

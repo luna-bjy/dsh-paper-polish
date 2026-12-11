@@ -1,0 +1,13 @@
+{
+  "id": "unit-format-grammar-tight-percent",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "unit_space",
+  "format": "txt",
+  "family": "unit-thousand-format",
+  "input": "Accuracy rose to 91.4% for 1,204 items at 298 K and pH 5.6; each run takes 5 min.",
+  "expected": { "finds": false, "mustNotInclude": ["unit_space", "unit_plural"], "atMost": 0 },
+  "why": "紧贴写法（91.4%）与单数分钟（5 min）是本文既定风格，两条单位规则都不该在这句上开火。",
+  "addedIn": "v1.28",
+  "source": "lib/grammar.js 第 9 段单位规则（\\d\\s+% 与 kgs|mins|hrs 复数）"
+}

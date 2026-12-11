@@ -1,0 +1,13 @@
+{
+  "id": "math-unit-family-mixed-caught",
+  "kind": "false-negative",
+  "probe": "math",
+  "rule": "unit_inconsistent",
+  "format": "tex",
+  "family": "math-catch",
+  "input": "The tube is 1200 mm long, the connecting pipe is 1.8 m, and the rod measures 90 cm.",
+  "expected": { "finds": true },
+  "why": "长度量纲三种单位混写是真问题，单位表豁免（pH / K / mol）不能顺手把 mm–m–cm 混用也放过。",
+  "addedIn": "v1.28",
+  "source": "lib/math.js FAMILIES.length 桶内 bucket.size>=2 判定"
+}

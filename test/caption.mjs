@@ -9,7 +9,7 @@
  * undefined or Infinity may leak out of a result object.
  */
 
-import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from '../lib/caption.js'
+import { captionPrompt, lintCaption, buildCaptionMessages, captionRefEcho, CAPTION_MAX_WORDS } from '../lib/caption.js'
 
 let passed = 0
 let failed = 0
@@ -134,6 +134,58 @@ ok('system content is passed through untouched', msgs[0].content === pf.system)
 ok('source text is appended to the user turn', has(msgs[1].content, pf.user) && has(msgs[1].content, '61.2%') && has(msgs[1].content, 'SOURCE EXCERPT'))
 ok('no source text keeps the user turn clean', buildCaptionMessages(pf).length === 2 && !has(buildCaptionMessages(pf)[1].content, 'SOURCE EXCERPT'))
 lossless(msgs, 'messages')
+
+// ---------------------------------------------------------------- caption ↔ body echo
+const ECHO_GOOD = String.raw`
+\section{Results}
+Figure~\ref{fig:acc} shows accuracy across methods. The detector reaches 91.4 percent on COCO with a shared backbone and a fixed training schedule.
+\begin{figure}
+\centering
+\caption{\textbf{Accuracy across methods.} The detector reaches 91.4 percent on COCO with a shared backbone and a fixed training schedule.}
+\label{fig:acc}
+\end{figure}
+`
+const echoGood = captionRefEcho(ECHO_GOOD, {})
+const echoIds = r => r.findings.map(f => f.id)
+ok('a referenced caption with matching terms passes', echoGood.verdict === 'pass' && echoGood.findings.length === 0, JSON.stringify(echoGood.findings))
+ok('captions and references are counted', echoGood.stats.captions === 1 && echoGood.stats.referenced === 1 && echoGood.stats.labeled === 1, JSON.stringify(echoGood.stats))
+ok('caption overlap is reported', echoGood.captions[0].overlap >= 0.12, JSON.stringify(echoGood.captions))
+
+const ECHO_BAD = String.raw`
+\section{Results}
+We report the outcomes of our experiments in this section.
+\begin{figure}
+\caption{\textbf{Rainfall trends.} Precipitation and humidity vary over the watershed during the monsoon season.}
+\label{fig:rain}
+\end{figure}
+`
+const echoBad = captionRefEcho(ECHO_BAD, {})
+ok('an unreferenced caption is flagged', echoIds(echoBad).includes('unreferenced_caption'), JSON.stringify(echoBad.findings))
+ok('caption term drift is flagged', echoIds(echoBad).includes('caption_term_drift'), JSON.stringify(echoBad.findings))
+ok('unreferenced caption is medium severity', echoBad.findings.some(f => f.id === 'unreferenced_caption' && f.severity === 'medium'), JSON.stringify(echoBad.findings))
+ok('echo advice names the ref to add', echoBad.findings.some(f => f.id === 'unreferenced_caption' && f.fix.includes('\\ref{fig:rain}')), JSON.stringify(echoBad.findings))
+
+const ECHO_NOLABEL = String.raw`
+Some prose about detection accuracy.
+\begin{table}
+\caption{\textbf{Accuracy.} The detector reaches 91.4 percent on the benchmark.}
+\end{table}
+`
+ok('a caption without a label is flagged', echoIds(captionRefEcho(ECHO_NOLABEL, {})).includes('caption_no_label'), JSON.stringify(captionRefEcho(ECHO_NOLABEL, {}).findings))
+
+const ECHO_TWO = ECHO_GOOD + String.raw`
+\begin{table}
+\caption{\textbf{Latency.} The detector runs in 40 milliseconds with a shared backbone.}
+\label{tab:lat}
+\end{table}
+We discuss the runtime elsewhere.
+`
+const echoTwo = captionRefEcho(ECHO_TWO, {})
+ok('multiple captions are each checked', echoTwo.stats.captions === 2 && echoTwo.stats.referenced === 1 && echoTwo.findings.some(f => f.id === 'unreferenced_caption' && f.fix.includes('tab:lat')), JSON.stringify(echoTwo.stats))
+ok('echo is advisory', echoBad.verdict === 'warn', echoBad.verdict)
+ok('empty source is safe', captionRefEcho('').verdict === 'pass')
+lossless(echoGood, 'echo(good)')
+lossless(echoBad, 'echo(bad)')
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

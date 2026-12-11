@@ -1,0 +1,13 @@
+{
+  "id": "trace-human-prose-quiet",
+  "kind": "false-positive",
+  "probe": "trace",
+  "rule": "模型偏好动词",
+  "format": "txt",
+  "family": "trace-catch",
+  "input": "We tested an adaptive tutoring model on three courses (n=412 students). Accuracy rose from 61.2% to 74.8% over the spring term. Two courses showed no measurable change.",
+  "expected": { "finds": false, "atMost": 0, "mustNotInclude": ["营销形容词", "引导语空洞", "评价无数据", "句长过于均匀"] },
+  "why": "短句、带数值、有对比的人写句子不该被判成模板化；AI 味检测一旦误伤干净稿子，用户就会整体忽略报告。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs HUMAN fixture（同段文本 traceScore 实测 score=0、hotspots=0）"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "proper-noun-grammar-brace-tokens",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "proper_noun_case",
+  "format": "tex",
+  "family": "proper-noun",
+  "input": "Set the path \\texttt{latex} and \\texttt{github} in the config block before building the figure.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "花括号里的代码/路径 token 是字面量，大小写属于标识符本身，不是排版笔误。",
+  "addedIn": "v1.28",
+  "source": "lib/grammar.js insideBraces 豁免（专名、易混词、标点共用）"
+}

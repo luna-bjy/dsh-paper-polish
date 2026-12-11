@@ -1,0 +1,13 @@
+{
+  "id": "math-eqref-uniform-quiet",
+  "kind": "false-positive",
+  "probe": "math",
+  "rule": "eq_ref_style",
+  "format": "tex",
+  "family": "math-catch",
+  "input": "We follow Eq. (1) and Eq. (2). The variable $x$ denotes the input speed, where x is measured at the mainline. Thus the bound follows.",
+  "expected": { "finds": false, "mustNotInclude": ["eq_ref_style", "variable_definition", "zh_connective_near_formula"] },
+  "why": "编号引用风格统一为 Eq. (n)、且 x 有定义句，数学行文规范检查必须闭嘴，否则每篇规范稿子都会被自己的约定报错。",
+  "addedIn": "v1.28",
+  "source": "test/math.mjs「uniform Eq. references pass」「defined variable is not flagged」"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "zh-syntax-agentless-ok",
+  "kind": "false-positive",
+  "probe": "scan",
+  "rule": "agentless",
+  "format": "txt",
+  "family": "zh-syntax",
+  "input": "通过引入正则项，本文提出了一种稳定的估计流程，在三个数据集上误差降低 12%。",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "「通过…，本文提出…」有明确主语（本文），不属于「通过…使…」缺主语的无主句，high 级 agentless 不该开火。",
+  "addedIn": "v1.28",
+  "source": "lib/scan.js AGENTLESS 需要 通过… 后接 使/让/令 + 谓语"
+}

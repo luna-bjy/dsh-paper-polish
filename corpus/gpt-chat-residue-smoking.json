@@ -1,0 +1,13 @@
+{
+  "id": "gpt-chat-residue-smoking",
+  "kind": "false-negative",
+  "probe": "gpt",
+  "rule": "chat_smoking",
+  "format": "txt",
+  "family": "gpt-register",
+  "input": "Great question! Let's dive in. It is important to note that this matters. As of my last training update, not much is publicly available. The table below compares the options. I hope this helps!",
+  "expected": { "finds": true, "includeIds": ["chatbot_residue", "knowledge_disclaimer", "stock_shell", "meta_document"] },
+  "why": "聊天残留与免责声明几乎不可能由作者故意写进稿子，必须触发 smoking 标志并把分数抬到 high，而不是被当成普通套话扣分。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs「chat smoking flag set」「chat leakage scores high」"
+}

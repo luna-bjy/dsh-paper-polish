@@ -1,0 +1,13 @@
+{
+  "id": "state-word-gpt-never-states",
+  "kind": "false-positive",
+  "probe": "gpt",
+  "rule": "and_never",
+  "format": "txt",
+  "family": "state-word",
+  "input": "The published protocol never states the seed set, so we fixed it to five seeds and report the median across runs.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "这里的 never states 是陈述事实（协议确实没写），不是 GPT 用来宣示原则的「and never X」对称否定。",
+  "addedIn": "v1.28",
+  "source": "lib/gpt.js GPT_ACADEMIC.and_never 的词形边界（state / states）"
+}

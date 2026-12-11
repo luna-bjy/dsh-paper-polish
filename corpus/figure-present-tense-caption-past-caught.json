@@ -1,0 +1,13 @@
+{
+  "id": "figure-present-tense-caption-past-caught",
+  "kind": "false-negative",
+  "probe": "caption",
+  "rule": "past_tense",
+  "format": "tex",
+  "family": "figure-present-tense",
+  "input": "\\textbf{Comparison.} The model demonstrated improvements over every baseline in the table and the gap reached 12 points across 40 runs.",
+  "expected": { "finds": true },
+  "why": "真正的过去式叙述（demonstrated）必须被抓出来，白名单只放行图表指示句，不能顺带放过整句过去时。",
+  "addedIn": "v1.28",
+  "source": "test/caption.mjs「past tense is recorded」反面对照"
+}

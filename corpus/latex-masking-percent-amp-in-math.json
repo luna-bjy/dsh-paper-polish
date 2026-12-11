@@ -1,0 +1,13 @@
+{
+  "id": "latex-masking-percent-amp-in-math",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "latex_percent",
+  "format": "tex",
+  "family": "latex-masking",
+  "input": "The ratio $\\alpha = x_1 / y_2$ and the ampersand set $a & b$ give a 50\\% yield for the recorded settings.",
+  "expected": { "finds": false, "mustNotInclude": ["latex_percent", "latex_ampersand", "latex_underscore"] },
+  "why": "公式内的 & 与 _ 是合法数学字符，已转义的 50\\% 也不该再判裸百分号。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs 第 3 节「math not flagged」三条断言"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "escape-bare-percent-caught",
+  "kind": "false-negative",
+  "probe": "lint",
+  "rule": "latex_percent",
+  "format": "tex",
+  "family": "escape-bare-chars",
+  "input": "The yield was 50% under the recorded settings, and the loss stayed at 3% for all four seeds.",
+  "expected": { "finds": true, "minSeverity": "fail", "atMost": 2 },
+  "why": "正文裸 % 会被 TeX 当注释吃掉整行尾，是真 FAIL；数学掩码豁免只放行 $...$ 内部与已转义的 \\%。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs messy 样本（latex_percent 为 fail）"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "state-word-scan-sota-single-form",
+  "kind": "false-positive",
+  "probe": "scan",
+  "rule": "variant_drift",
+  "format": "txt",
+  "family": "state-word",
+  "input": "The state-of-the-art baseline reaches 91.4% accuracy on three datasets, and our variant stays within 0.3 points of it.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "术语漂移要求同一概念出现两种写法；全篇只写 state-of-the-art 一种，不该判 variant_drift（high）。",
+  "addedIn": "v1.28",
+  "source": "lib/scan.js detectVariants 的 used.length>=2 条件 + VARIANT_GROUPS 的 state-of-the-art 组"
+}

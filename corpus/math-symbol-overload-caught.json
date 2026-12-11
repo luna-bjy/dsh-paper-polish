@@ -1,0 +1,13 @@
+{
+  "id": "math-symbol-overload-caught",
+  "kind": "false-negative",
+  "probe": "math",
+  "rule": "symbol_overload",
+  "format": "tex",
+  "family": "math-catch",
+  "input": "其中 x 表示速度，模型在此假设下收敛。\n另有 x 表示断面流量，得到同一界的估计。",
+  "expected": { "finds": true, "minSeverity": "high" },
+  "why": "同一符号在两处定义句里被赋予不同含义（速度 / 流量），是必须高风险提示的真冲突，不是掩码误伤。",
+  "addedIn": "v1.28",
+  "source": "lib/math.js 第 2 段 definedLines 双义判定"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "legit-acronym-grammar-vowel-sounds",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "article_choice",
+  "format": "txt",
+  "family": "legit-acronym",
+  "input": "We used an MRI scan, an 8-core CPU and an LED driver on a user laptop at a usual sampling rate.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "冠词按读音判定：an MRI / an 8-core / an LED 正确，a user / a usual 也在音规则表内，规则不该退回按首字母改错。",
+  "addedIn": "v1.28",
+  "source": "lib/grammar.js VOWEL_LETTERS / VOWEL_NUMBERS + test/grammar.mjs 冠词正反用例"
+}

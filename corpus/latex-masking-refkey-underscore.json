@@ -1,0 +1,13 @@
+{
+  "id": "latex-masking-refkey-underscore",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "latex_underscore",
+  "format": "tex",
+  "family": "latex-masking",
+  "input": "Weights $x_1$ and $y_2$ follow the recipe summarised in \\ref{tab:user_index_2} and \\ref{sec:grid_search_3}.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "公式内下标与标签名里的下划线都合法，两者都不得算成正文裸下标符。",
+  "addedIn": "v1.28",
+  "source": "lib/lint.js 掩码契约 + test/lint.mjs「underscore inside math not flagged」"
+}

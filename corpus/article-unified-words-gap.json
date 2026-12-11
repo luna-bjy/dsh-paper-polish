@@ -1,0 +1,13 @@
+{
+  "id": "article-unified-words-gap",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "article_choice",
+  "format": "txt",
+  "family": "legit-acronym",
+  "input": "We build a unified benchmark over four sites, and a utility module reuses a unique seed per run.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "unified 读 /ˈjuːnɪfaɪd/，a unified 完全正确；发音例外表里缺 unified，规则会按首字母把它改错成 an unified。",
+  "addedIn": "v1.28",
+  "source": "lib/grammar.js CONSONANT_SOUND 表（含 unique/uniform/unify，未含 unified/ubiquitous 等派生形）"
+}

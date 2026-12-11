@@ -33,6 +33,52 @@ function assertSchema(node, path = 'schema') {
   if (node.type === 'array' && node.items !== undefined) assertSchema(node.items, `${path}.items`)
 }
 
+/** Actual JSON type of a value, using the schema vocabulary. */
+function jsonType(value) {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return 'array'
+  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number'
+  return typeof value
+}
+
+/** JSON-Schema typing: every integer is also a number, nothing else widens. */
+function typeAccepts(declared, actual) {
+  const got = jsonType(actual)
+  if (declared === 'number') return got === 'number' || got === 'integer'
+  return declared === got
+}
+
+/**
+ * Host-side output contract: dsh-tools rejects any tool result whose value
+ * violates the declared property types or carries undeclared keys
+ * (`returned invalid output`), so the same check runs here against every tool
+ * the tests execute. A declared field may also not come back as undefined or
+ * NaN — neither survives the lossless-JSON requirement.
+ */
+function assertValueMatchesSchema(toolName, schema, value) {
+  if (!schema || schema.type !== 'object' || !schema.properties) return
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    assert.fail(`${toolName}: value must be an object, got ${jsonType(value)}`)
+  }
+  for (const [key, node] of Object.entries(schema.properties)) {
+    if (!(key in value)) continue
+    const actual = value[key]
+    if (actual === undefined) assert.fail(`${toolName}.${key}: declared but returned undefined`)
+    if (typeof actual === 'number' && !Number.isFinite(actual)) {
+      assert.fail(`${toolName}.${key}: ${actual} is not lossless JSON`)
+    }
+    if (node.type && !typeAccepts(node.type, actual)) {
+      assert.fail(`${toolName}.${key}: schema says ${node.type}, value is ${jsonType(actual)}`)
+    }
+  }
+  if (schema.additionalProperties === false) {
+    const undeclared = Object.keys(value).filter(key => !(key in schema.properties))
+    if (undeclared.length > 0) {
+      assert.fail(`${toolName}: undeclared output field(s) ${undeclared.join(', ')}`)
+    }
+  }
+}
+
 const tools = []
 const sections = []
 const skills = []
@@ -44,7 +90,20 @@ await writeFile(join(workspace, 'draft.tex'), '\\section{Method}\nWe leverage $x
 const routes = []
 const ctx = {
   effect: (fn) => { disposers.push(fn()) },
-  tools: { register: (definition) => { tools.push(definition); return () => {} } },
+  tools: {
+    register: (definition) => {
+      const raw = definition.execute
+      tools.push({
+        ...definition,
+        execute: async (args, exec) => {
+          const value = await raw(args, exec)
+          assertValueMatchesSchema(definition.name, definition.output?.schema, value)
+          return value
+        },
+      })
+      return () => {}
+    },
+  },
   systemPrompt: { section: (section) => { sections.push(section); return () => {} } },
   skills: { register: (skill) => { skills.push(skill); return () => {} } },
   llm: {
@@ -149,14 +208,18 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts twenty-nine tools, one section, one skill', () => {
+await record('mounts thirty-three tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check',     'polish_diff',
-    'polish_english', 'polish_glossary', 'polish_gpt', 'polish_grammar', 'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math',
-    'polish_models', 'polish_pipeline', 'polish_preflight', 'polish_queue', 'polish_refs', 'polish_review', 'polish_rewrite',
+    'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
+    'polish_discourse', 'polish_english', 'polish_figmatch', 'polish_glossary', 'polish_gpt', 'polish_grammar',
+    'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math', 'polish_models', 'polish_pipeline',
+    'polish_preflight', 'polish_queue', 'polish_refs', 'polish_report', 'polish_review', 'polish_rewrite',
     'polish_rubric', 'polish_scan', 'polish_template', 'polish_trace', 'polish_translate', 'polish_versions',
-    'polish_vocab',
+    'polish_vocab', 'polish_voice',
   ])
+  assert.equal(tools.length, 33)
+  assert.equal(new Set(tools.map(tool => tool.name)).size, 33, 'tool names must be unique')
+  assert.equal(new Set(tools.map(tool => tool.effect?.id).filter(Boolean)).size, 0, 'no tool may declare an effect id')
   assert.equal(sections.length, 1)
   assert.equal(sections[0].name, 'paper-polish:loop')
   assert.equal(typeof sections[0].order, 'number')
@@ -305,6 +368,84 @@ await record('glossary tool persists through the host fs contract', async () => 
   assert.ok(noAgent.error.includes('agent'), JSON.stringify(noAgent))
 })
 
+await record('report, discourse, figmatch and voice execute and render', async () => {
+  const exec = { agent: {} }
+  const uniform = [
+    'However, the array was calibrated against a reference unit, which underscores the reliability of the setup.',
+    'However, the reaction was repeated in three flasks, which underscores the reliability of the setup.',
+    'However, the residuals were examined across the band, which underscores the reliability of the setup.',
+    'However, the training split was shuffled each epoch, which underscores the reliability of the setup.',
+    'However, the campaign ran for eleven consecutive days, which underscores the reliability of the setup.',
+    'However, the grid was refined until the error settled, which underscores the reliability of the setup.',
+  ].join('\n\n')
+
+  const reportTool = tools.find(tool => tool.name === 'polish_report')
+  const rep = await reportTool.execute({
+    text: `\\section{Results}\nFigure 3 shows that the method always converges and delivers a marked improvement.\n\n${uniform}\n`,
+    format: 'tex',
+  }, exec)
+  assert.equal(rep.ok, true, JSON.stringify(rep).slice(0, 200))
+  assert.ok(rep.probes.length >= 12, `${rep.probes.length} probes`)
+  assert.ok(rep.findings.length > 0, 'a dirty manuscript must produce findings')
+  assert.equal(rep.fixOrder.reduce((sum, row) => sum + row.count, 0), rep.findings.length, 'batches cover every finding')
+  assert.ok(rep.fixOrder.every(row => typeof row.tool === 'string' && row.tool.startsWith('polish_')), 'each batch names a tool')
+  assert.ok(rep.probes.some(row => row.id === 'discourse'), 'the cross-paragraph probe is folded in')
+  assert.match(reportTool.output.render({}, rep)[0].text, /总体检/)
+  assert.ok(rep.markdown.includes('建议修复顺序'))
+  const leak = node => {
+    if (node === undefined || (typeof node === 'number' && !Number.isFinite(node))) return true
+    if (Array.isArray(node)) return node.some(leak)
+    if (node && typeof node === 'object') return Object.values(node).some(leak)
+    return false
+  }
+  assert.ok(!leak(rep), 'no undefined or non-finite value in the report')
+
+  const discourseTool = tools.find(tool => tool.name === 'polish_discourse')
+  const disc = await discourseTool.execute({ text: uniform, format: 'txt' }, exec)
+  assert.ok(['mixed', 'templated'].includes(disc.verdict), disc.verdict)
+  assert.ok(disc.rows.some(row => row.rule === 'closer-monotony'), JSON.stringify(disc.rows.map(row => row.rule)))
+  assert.ok(disc.todos.length === disc.rows.length)
+  assert.match(discourseTool.output.render({}, disc)[0].text, /跨段/)
+  const quiet = await discourseTool.execute({ text: 'One short paragraph on its own.', format: 'txt' }, exec)
+  assert.ok(quiet.verdict === 'clean' && quiet.limitations.length >= 1, JSON.stringify(quiet))
+
+  const figTool = tools.find(tool => tool.name === 'polish_figmatch')
+  const fig = await figTool.execute({
+    text: '\\section{R}\nThe error falls by 40\\% in Figure \\ref{fig:x}.\n\\begin{figure}\\caption{Error reduced by 35\\%.}\\label{fig:x}\\end{figure}\n',
+    format: 'tex',
+  }, exec)
+  assert.equal(fig.ok, true)
+  assert.ok(fig.rows.some(row => row.rule === 'drift'), JSON.stringify(fig.rows.map(row => row.rule)))
+  assert.equal(fig.verdict, 'risk')
+  assert.ok(fig.todos.every(line => line.startsWith('[图表数字]')))
+  assert.match(figTool.output.render({}, fig)[0].text, /冲突/)
+  const nofig = await figTool.execute({ text: 'Prose with 42 widgets and no floats.', format: 'txt' }, exec)
+  assert.equal(nofig.verdict, 'clean')
+
+  const voiceTool = tools.find(tool => tool.name === 'polish_voice')
+  const show0 = await voiceTool.execute({ action: 'show' }, exec)
+  assert.equal(show0.ok, true)
+  assert.equal(show0.exists, false, 'a fresh workspace has no profile')
+  const sample = Array.from({ length: 30 }, (_, i) => `We measured run ${i + 1} at ${20 + i} degrees under the same protocol.`).join(' ')
+  const refreshed = await voiceTool.execute({ action: 'refresh', sampleText: sample }, exec)
+  assert.equal(refreshed.ok, true, refreshed.error)
+  assert.ok(refreshed.sentences >= 30 && refreshed.added === 1, JSON.stringify({ s: refreshed.sentences, a: refreshed.added }))
+  const recorded = await voiceTool.execute({ action: 'record', patchId: 'x1', kind: 'diction', adopted: true, original: 'leverage the', replacement: 'use the' }, exec)
+  assert.equal(recorded.recorded, true)
+  const twice = await voiceTool.execute({ action: 'record', patchId: 'x1', kind: 'diction', adopted: true, original: 'leverage the', replacement: 'use the' }, exec)
+  assert.equal(twice.recorded, false, 'a repeated decision is idempotent')
+  const derived = await voiceTool.execute({ action: 'derive' }, exec)
+  assert.ok(derived.habits.length >= 1 && derived.prompt.includes('作者声音画像'), JSON.stringify(derived.habits))
+  assert.match(voiceTool.output.render({}, derived)[0].text, /声音画像/)
+  const badRecord = await voiceTool.execute({ action: 'record' }, exec)
+  assert.equal(badRecord.ok, false)
+  const badRefresh = await voiceTool.execute({ action: 'refresh' }, exec)
+  assert.equal(badRefresh.ok, false, 'refresh without text must not pretend')
+  const reset = await voiceTool.execute({ action: 'reset' }, exec)
+  assert.equal(reset.ok, true)
+  assert.equal((await voiceTool.execute({ action: 'show' }, exec)).habits.length, 0)
+})
+
 await record('apply tool plans and edits a LaTeX file without touching commands', async () => {
   const tool = tools.find(tool => tool.name === 'polish_apply')
   const exec = { agent: {} }
@@ -335,6 +476,81 @@ await record('apply tool plans and edits a LaTeX file without touching commands'
   assert.match(broken.rejected[0].reason, /守恒/)
   const lost = await tool.execute({ action: 'edit', file: 'draft.tex', units: [{ index: prose[1].index, text: 'Accuracy rises a lot.' }] }, exec)
   assert.match(lost.rejected[0].reason, /事实守卫/, JSON.stringify(lost.rejected))
+
+  // Structured-patch lane: a drifted offset is relocated when the span matches in
+  // exactly one place, an ambiguous or absent span is skipped, and the result keeps
+  // the declared output contract (`rejected` is an array in the edit lane, absent here).
+  const patched = await tool.execute({
+    action: 'patch',
+    file: 'draft.tex',
+    patches: [
+      { id: 'p1', offset: 20, original: 'We leverage', replacement: 'We use' },
+      { id: 'p2', offset: 40, original: 'no such span', replacement: 'zzz' },
+      { id: 'p3', offset: 0, original: 'e', replacement: 'x' },
+    ],
+    reject: ['p9'],
+  }, exec)
+  assert.equal(patched.applied, 1, JSON.stringify(patched))
+  assert.equal(patched.format, 'tex')
+  assert.ok(!('rejected' in patched), 'patch lane must not reuse the edit-lane array field as a number')
+  assert.equal(patched.patchApplied[0].offset, 17, JSON.stringify(patched.patchApplied))
+  assert.equal(patched.patchApplied[0].relocated, true, 'a few characters of drift are relocated')
+  assert.equal(patched.patchSkipped.length, 2, JSON.stringify(patched.patchSkipped))
+  assert.deepEqual(patched.patchSkipped.map(row => row.reason).sort(), ['original-ambiguous', 'original-mismatch'])
+  assert.ok(patched.value.includes('We use'), patched.value)
+  assert.equal(patched.error, '', 'a conservative patch passes the guard')
+  assert.match(tool.output.render({}, patched)[0].text, /patch\(tex\): 采纳 1/)
+  assert.match(tool.output.render({}, patched)[0].text, /重定位/)
+
+
+  // Rollback runs against the already-rewritten text, so it is fed inline.
+  const rolled = await tool.execute({
+    action: 'patch',
+    format: 'tex',
+    rollback: true,
+    text: '\\section{Method}\nWe use $x^2$ to evaluate.\n',
+    patches: [{ id: 'p1', offset: 17, original: 'We leverage', replacement: 'We use' }],
+  }, exec)
+  assert.equal(rolled.applied, 1, JSON.stringify(rolled))
+  assert.ok(rolled.value.includes('We leverage'), rolled.value)
+
+  // Batch lane: group, select by rule, preview, and never let a fact through.
+  const batch = await tool.execute({
+    action: 'batch',
+    format: 'tex',
+    text: 'We leverage the module. It is worth noting that the gain is 91.4% [3]. We leverage it again.',
+    patches: [
+      { id: 'b1', kind: 'diction', offset: 3, original: 'We leverage the module', replacement: 'We use the module' },
+      { id: 'b2', kind: 'diction', offset: 74, original: 'We leverage it again', replacement: 'We use it again' },
+      { id: 'b3', kind: 'throat', offset: 26, original: 'It is worth noting that ', replacement: '' },
+      { id: 'b4', kind: 'number', offset: 58, original: '91.4%', replacement: '92.0%' },
+    ],
+    groupBy: ['kind'],
+    excludeKinds: ['number'],
+  }, exec)
+  assert.equal(batch.adoptCount, 3, JSON.stringify(batch.patchSkipped))
+  assert.equal(batch.groups.totals.patches, 4)
+  assert.ok(batch.groups.groups.some(row => row.key === 'diction' && row.count === 2), JSON.stringify(batch.groups.groups))
+  assert.ok(!batch.value.includes('92.0%'), 'a number edit never lands')
+  assert.ok(batch.value.includes('We use the module') && !batch.value.includes('It is worth noting'))
+  assert.equal(batch.dryRun, true, 'batch defaults to a preview')
+  assert.ok(batch.decision.includes('采纳'), batch.decision)
+  assert.equal(batch.conservation.ok, true, JSON.stringify(batch.conservation))
+  assert.equal(batch.polishedPath, '(未写入)')
+  assert.match(tool.output.render({}, batch)[0].text, /batch\(tex\): 采纳 3/)
+
+  const conservativeBatch = await tool.execute({
+    action: 'batch',
+    format: 'tex',
+    text: 'Accuracy reaches 91.4% on the split.',
+    patches: [{ id: 'c1', kind: 'diction', offset: 0, original: 'Accuracy reaches 91.4%', replacement: 'Accuracy of 91.4%' }],
+    prefer: 'conservative',
+  }, exec)
+  assert.equal(conservativeBatch.adoptCount, 0, 'a row next to a number is refused in conservative mode')
+  assert.ok(conservativeBatch.patchSkipped.some(row => row.id === 'c1'))
+  const emptyBatch = await tool.execute({ action: 'batch', text: 'nothing to do' }, exec)
+  assert.equal(emptyBatch.adoptCount, 0)
+  assert.match(emptyBatch.error, /需要 patches/, emptyBatch.error)
 })
 
 await record('math and diff tools execute and render', async () => {

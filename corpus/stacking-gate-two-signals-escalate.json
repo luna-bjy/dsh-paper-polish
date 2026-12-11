@@ -1,0 +1,13 @@
+{
+  "id": "stacking-gate-two-signals-escalate",
+  "kind": "false-negative",
+  "probe": "lint",
+  "rule": "signal_stack",
+  "format": "txt",
+  "family": "stacking-gate",
+  "input": "The estimate is prior dependent, not identified. We report the conditional distribution and never a raw count. That narrowing is not measurement; it is the prior asserting near-equality. The comparison is conditional sensitivity rather than prediction, and the quantiles are observed, not inferred. Prior models[12] and frameworks[13] improved significantly.",
+  "expected": { "finds": true, "minSeverity": "fail" },
+  "why": "GPT 句式与共现的引用粘连同时出现，两项软信号叠加即判 FAIL，孤证封顶不该在这里松手。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs「two stacked soft signals escalate to fail」"
+}

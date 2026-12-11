@@ -1,0 +1,13 @@
+{
+  "id": "voice-methods-passive-tolerated",
+  "kind": "false-positive",
+  "probe": "voice",
+  "rule": "section_passive",
+  "format": "tex",
+  "family": "voice-passive",
+  "input": "\\section{Methods}\nThe model was trained on five seeds. The data were split by a fixed rule. All baselines were evaluated under the same setting.",
+  "expected": { "finds": true, "severity": "low" },
+  "why": "方法段几乎全被动是学科惯例，允许作为 low 提示存在，但绝不能升到 medium 让人去改写方法段。",
+  "addedIn": "v1.28",
+  "source": "lib/english.js sectionVoice 的 COMFORT.methods=0.7 与 serious 只判 discussion/conclusion"
+}

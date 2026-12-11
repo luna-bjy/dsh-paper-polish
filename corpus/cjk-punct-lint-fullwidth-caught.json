@@ -1,0 +1,13 @@
+{
+  "id": "cjk-punct-lint-fullwidth-caught",
+  "kind": "false-negative",
+  "probe": "lint",
+  "rule": "fullwidth_in_latin",
+  "format": "tex",
+  "family": "cjk-punctuation",
+  "input": "The model， outperforms the prior baseline。 We stored the result and saw a gain of 90% overall.",
+  "expected": { "finds": true },
+  "why": "纯英文句子混入全角逗句号必须照抓，中文豁免不能顺手关掉真正的污染。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs messy 样本（fullwidth_in_latin 为 fail）"
+}

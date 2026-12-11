@@ -1,0 +1,13 @@
+{
+  "id": "gpt-paragraph-template-caught",
+  "kind": "false-negative",
+  "probe": "gpt",
+  "rule": "para_general_turn",
+  "format": "txt",
+  "family": "gpt-paragraph-template",
+  "input": "In general, machine learning methods have been widely adopted in recent years across many scientific disciplines.\nHowever, the practical deployment of these approaches remains limited by data scarcity and computational cost.\nTherefore, this work paves the way for a more efficient and accessible framework for future research.\n\nIn general, prior studies have explored a variety of techniques for this problem over the past decade.\nHowever, most of these techniques rely on manual feature engineering that does not generalize well.\nThus, a unified approach is needed to address these limitations and unlock new possibilities in the field.\n\nIn general, the broader implications of such systems are significant and far-reaching for society.\nYet, the current understanding of their behavior remains incomplete in several important respects.\nIn conclusion, our findings highlight the need for continued investigation in this rapidly evolving area.",
+  "expected": { "finds": true, "includeIds": ["para_parallel", "para_uplift"] },
+  "why": "每段都走「普遍说法 → 转折 → 升华」同一条三步骨架，逐句看可能干净，段落层必须三个模板 tell 一起命中。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs「template paragraph hits all three families」"
+}

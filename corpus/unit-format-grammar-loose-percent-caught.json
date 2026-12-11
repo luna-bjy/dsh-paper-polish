@@ -1,0 +1,13 @@
+{
+  "id": "unit-format-grammar-loose-percent-caught",
+  "kind": "false-negative",
+  "probe": "grammar",
+  "rule": "unit_space",
+  "format": "txt",
+  "family": "unit-thousand-format",
+  "input": "Accuracy rose to 91.4 % overall and each run takes 5 mins on the shared node.",
+  "expected": { "finds": true, "includeIds": ["unit_plural"] },
+  "why": "「91.4 %」的空格与「5 mins」的复数缩写仍是风格笔误，单位规则的豁免不能把它们一起放过。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs「percent spacing flagged」「plural unit flagged」"
+}

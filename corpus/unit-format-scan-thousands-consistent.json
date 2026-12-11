@@ -1,0 +1,13 @@
+{
+  "id": "unit-format-scan-thousands-consistent",
+  "kind": "false-positive",
+  "probe": "scan",
+  "rule": "number_style",
+  "format": "txt",
+  "family": "unit-thousand-format",
+  "input": "The cohort has 1,204 items and 12.5 ms latency per image over 5 seeds, with 2.1 ms on the smallest batch.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "千分位写法一致（只有 1,204，没有裸五位大数），小数位也统一，number_style 不该判格式漂移。",
+  "addedIn": "v1.28",
+  "source": "lib/scan.js THOUSANDS 与 PLAIN_BIG 共现条件"
+}

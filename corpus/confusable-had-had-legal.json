@@ -1,0 +1,13 @@
+{
+  "id": "confusable-had-had-legal",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "doubled_word",
+  "format": "txt",
+  "family": "confusable-and-doubled",
+  "input": "The model had had two layers before pruning, and the team noted that that conclusion held only on the second split.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "「had had」是合法过去完成时、「that that」是引导词叠用，重复词规则的人工豁免必须保住，否则正确句子天天被举报。",
+  "addedIn": "v1.28",
+  "source": "test/grammar.mjs「had had is not flagged」+ lib/grammar.js 的 had/that 白名单"
+}

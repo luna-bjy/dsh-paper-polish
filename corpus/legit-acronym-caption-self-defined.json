@@ -1,0 +1,13 @@
+{
+  "id": "legit-acronym-caption-self-defined",
+  "kind": "false-positive",
+  "probe": "caption",
+  "rule": "undefined_acronyms",
+  "format": "tex",
+  "family": "legit-acronym",
+  "input": "\\textbf{Error spread.} Figure 1 shows the standard deviation (SD) of the estimates across the five folds.",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "题注内已用「全称 (缩写)」自解析，SD 不该再被列入未定义缩写清单。",
+  "addedIn": "v1.28",
+  "source": "test/caption.mjs「an acronym expanded in the caption counts as defined」"
+}

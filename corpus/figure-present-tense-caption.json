@@ -1,0 +1,13 @@
+{
+  "id": "figure-present-tense-caption",
+  "kind": "false-positive",
+  "probe": "caption",
+  "rule": "past_tense",
+  "format": "tex",
+  "family": "figure-present-tense",
+  "input": "\\textbf{Stage-match rates.} Figure 3 shows the per-stage match rate of four models on the Chemy-3D set (1,204 items). (a) Accuracy by stage; the vertical axis is percent correct and bars are 95\\% bootstrap intervals. The hybrid wins on stage 2.",
+  "expected": { "finds": false, "mustNotInclude": ["past_tense"], "atMost": 0 },
+  "why": "题注描述图表本身用现在时（shows / wins）是期刊约定，不该被判成需要改现在时的过去式。",
+  "addedIn": "v1.28",
+  "source": "test/caption.mjs「clean caption has no tense issues」"
+}

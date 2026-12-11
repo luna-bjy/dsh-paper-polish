@@ -1,0 +1,46 @@
+# Changelog
+
+本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
+
+## 1.28.0 — 2026-12-11
+
+一键总体检、批量采纳、项目配置、个人画像与误报防线。工具数 29 → **33**，测试 22 → **29 个文件 / 1335 条断言全绿**。
+
+### 新增
+
+- **`polish_report`**（`lib/report.js`）：把 13 个零 token 探针 + 跨段落 + 图表数字核对的所有发现**按单条问题**归约，severity 排序（high→medium→low→info），再聚成**修复批次**，每批给条数、行号、代价分级（instant/manual/rewrite/evidence）与建议调用的现成工具。阻断政策与 `polish_preflight` 一致，探针抛错只降级不致命，`precomputed` 避免重复扫描，`write=true` 出 Markdown。
+- **`polish_discourse`**（`lib/discourse.js`）：跨段落模板识别——同构收尾、拔高尾巴、转折词刷屏、同构起头、节奏/段长过于均匀、相邻段近义重写。全部采用「占比 + 最小段数」双条件，样本不足自动降级并声明；公式与 `\cite` 先屏蔽再算结构骨架。
+- **`polish_figmatch`**（`lib/figmatch.js`）：正文声称数字与题注/表体数值核对，产出 absent / drift / ambiguity / unit / direction / dangling / unmatched。配对保守：无法唯一对应时报 unmatched，绝不编造冲突；`\%` 转义、`\cite` 键、年份、`$公式$` 均正确处理。
+- **`polish_voice`**（`lib/voice-store.js`）：作者声音画像按项目持久化。采样作者稿件合成加权 baseline，并把**逐条采纳/否决决定**回流成偏好（同 id 幂等、零改动丢弃）；习惯短句带依据与置信度，样本不足时只报 low 而不硬编；损坏文件先备份再重建。`polish_rewrite` 会把画像与段落模具一起注入改写契约。
+- **`polish_apply action=batch`**（`lib/groups.js`）：结构化改动的**规则化批量采纳**。按 kind/tell/risk/size/section 分组（可交叉），用 include/exclude/尺寸窗口/prefer 生成决策，`dryRun` 预览「采纳 X / 跳过 Y」与逐行对照，确认后落地；每条应用后重算全文数字与引文指纹，动到事实即回滚并报 `conservation`。
+- **`.polishrc.json`**（`lib/rc.js`）：项目级检测器配置。四层优先级（默认 < preset < `.polishrc` < 工作区守卫规则 < 单次调用），每个生效值可回答来源；JSONC 宽容解析（注释、尾逗号，字符串内 `//` 不误删）；未知键与非法阈值只 warning 不致命；`forbidden` 与守卫规则合并去重而非互相覆盖。
+- **误报回归语料库**（`corpus/` + `lib/corpus.js` + `test/corpus.mjs`）：64 条真实样本 / 11 个探针 / 23 个家族，逐条真回放。带 `knownIssue` 的条目断言的是「当前仍然错」，规则修好后哨兵立即变红逼你摘掉豁免。
+- **属性测试**（`test/property.mjs`）：10 条不变量 × 数百随机输入（含 LaTeX 危险字符、全角标点、emoji）+ 自动缩小与可复现 seed。
+- 面板增强（`lib/panel.js`）：引用支撑矩阵（缺口高亮、键盘可达、无数据给引导）、按类别整组采纳/跳过 + 逐条否决保留、dry-run 预览条、作者声音画像卡；diff 中数字/引文加底纹，数值变化标 `factwarn`。
+
+### 修复
+
+- **`polish_apply action=patch` 真机必然失败**：`rejected` 被返回成数字而 schema 声明为数组（DSH 判 `returned invalid output`）。patch 通道改为省略该字段，计数走 `patchSkipped`。
+- **`polish_versions` 的 restore / set / states 真机必然失败**：返回体含未声明的 `file`、`snapshotId`（`additionalProperties:false`）。已补声明。
+- **`\cite{a_b}` / `\ref{tab:x_2}` 键内的下划线被 lint 判为裸 `_`（FAIL）**：现在键名内部等长掩码后再扫裸字符，偏移不变。
+- **`a unified` 被误判并建议改成 `an unified`**：u 开头的词改按音系形状判定（`uni-/use-/uti-` 类为 /juː/ → a；`un-` 前缀等 → an），无法确定时**不报**，不再给错误建议。
+- **`polish_bib action=context` 等七个 action 从未进入运行实例**：link 安装的插件改源码后需换模块代际（remove+install），本次已重新加载并实测。
+
+### 工程
+
+- `test/smoke.mjs` 在工具注册处包了一层**返回值 vs output schema** 校验器（类型、未声明字段、`undefined`/非有限数），把「测试全绿、真机报错」这一类缺陷变成测试期失败。
+- `lib/patch.js` 新增 `locatePatch`：offset 漂移时在 ±64 字符窗口内**唯一**匹配才重定位，零匹配/多匹配一律跳过并报 `original-mismatch` / `original-ambiguous`，绝不猜位置。
+
+## 1.27.0 及更早
+
+- **1.27.0**：英文教练增加 Methods/Results 时态一致性（图表陈述的现在时豁免）与相邻段落衔接，两条规则同步进英文改写契约。
+- **1.26.0**：章节感知的英文改写提示词，段落级评估随结果返回。
+- **1.25.0**：新增 `polish_english` 英文学术写作教练（段落统一性 / 句长节奏 / 名词化 / 缩写 / IMRaD move）。
+- **1.24.0 / 1.23.0**：行索引抽为共享模块并用于公式分段、引用与数学扫描；26 万字符稿的数学检查从 81 秒降到 74ms，38 万字符稿 preflight 从 4.5 秒降到 0.36 秒。
+- **1.22.0**：审计待办去重、WARN 仍然提醒、评分与章节模板标识独立解析。
+- **1.21.0 / 1.20.0**：preflight 复用已测扫描；同一份归约接入 `polish_pipeline` 成稿、`polish_audit` 报告与面板审计看板。
+- **1.19.0**：新增 `polish_preflight` 投稿前一键体检（lint/refs/math/template/rubric/trace/grammar/bib 归约成单一结论与 0–100 准备度）。
+- **1.18.0**：新增 `polish_grammar` 规则型英文用法体检。
+- **1.17.0 / 1.16.0**：`polish_lint` 增加单子节、短章节、被动密度、不可比形容词、冗余缩写；引入 TeXtidote 结构规则、公式环境掩码与中文引用修复。
+- **1.15.0**：新增 `polish_bib` 文献库体检（biblint 规则）。
+- **1.14.0 及更早**：确定性诊断与守恒校验、`polish_lint` 交付门、`polish_caption` 题注、GPT 三族句式指纹与 `repair`、人味七维与 `deai`、术语表与分支、批量队列、快照与逐段审核看板、云端多模型编排与差异化路由、审计看板单一数据源。

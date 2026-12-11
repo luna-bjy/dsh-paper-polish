@@ -1,0 +1,13 @@
+{
+  "id": "abbrev-case-drift-caught",
+  "kind": "false-negative",
+  "probe": "abbrev",
+  "rule": "case_drift",
+  "format": "txt",
+  "family": "abbrev-catch",
+  "input": "We compare Support Vector Machines with SVM on the benchmark.\nA Svm variant is also tested on the same split.",
+  "expected": { "finds": true, "includeIds": ["multi_form"] },
+  "why": "Svm 是大小写漂移、Support Vector Machines 是登记过的变体写法，豁免正常展开后这两类仍必须抓到。",
+  "addedIn": "v1.28",
+  "source": "test/abbrev.mjs「case drift of the acronym is reported」「a listed variant spelling is reported as multi_form」"
+}

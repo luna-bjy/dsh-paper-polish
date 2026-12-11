@@ -5,7 +5,7 @@
  * grammar and GPT sentence scanners miss, stay deterministic, and never block.
  */
 import assert from 'node:assert/strict'
-import { assessEnglish, sectionPlan, detectSection, SECTION_MOVES } from '../lib/english.js'
+import { assessEnglish, sectionPlan, detectSection, inspectAbstract, sectionVoice, SECTION_MOVES } from '../lib/english.js'
 
 let passed = 0
 let failed = 0
@@ -96,6 +96,88 @@ ok('unknown section degrades safely', sectionPlan('nope').moves.length === 0 && 
 const capped = assessEnglish(repeated, { format: 'txt', limit: 1 })
 ok('limit caps hotspots', capped.hotspots.length <= 1 && capped.stats.omitted >= 1, JSON.stringify(capped.stats))
 lossless(rep, 'assessment')
+
+// ------------------------------------------- abstract health check
+const GOOD_ABSTRACT = [
+  'Object detection remains a central problem in cluttered scenes, and existing two-stage methods are too slow for real-time use.',
+  'Prior work has improved accuracy but has not addressed the latency of small objects, which limits deployment on edge devices.',
+  'We propose a single-stage detector with a feature pyramid, we train it on five fixed seeds, and we evaluate it on three standard benchmarks.',
+  'The method uses a shared backbone and a lightweight head, and we keep the training schedule identical across all runs for a fair comparison.',
+  'On COCO, our method reaches 91.4% accuracy, which is 5.6 points above the strongest baseline, and latency stays under 40 milliseconds.',
+  'Accuracy improves consistently on all three datasets and the gain is significant across every seed that we measured.',
+  'These results indicate that the proposed design is practical for real-time deployment, and they suggest a path for future work on small objects.',
+  'The shared backbone keeps memory usage low, which matters when models run on constrained hardware.',
+].join(' ')
+const absGood = inspectAbstract(GOOD_ABSTRACT, { format: 'txt' })
+const absIds = report => report.findings.map(f => f.id)
+ok('a complete abstract passes', absGood.verdict === 'pass' && absGood.score === 100, JSON.stringify(absGood.findings))
+ok('abstract extracts concrete numbers', absGood.stats.hasNumbers === true && absGood.stats.numbers.some(n => n.includes('91.4')), JSON.stringify(absGood.stats.numbers))
+ok('abstract counts four moves', ['background', 'method', 'result', 'conclusion'].every(m => absGood.stats.moves[m] >= 1), JSON.stringify(absGood.stats.moves))
+ok('abstract move shares sum to about one', Math.abs(Object.values(absGood.stats.moveShares).reduce((a, b) => a + b, 0) - 1) < 0.02, JSON.stringify(absGood.stats.moveShares))
+
+const absShort = inspectAbstract('We propose a method. It works well.', { format: 'txt' })
+ok('short abstract flags word_count', absIds(absShort).includes('word_count'), JSON.stringify(absIds(absShort)))
+ok('abstract without numbers flags no_numbers', absIds(absShort).includes('no_numbers'), JSON.stringify(absIds(absShort)))
+ok('word band is configurable', inspectAbstract(GOOD_ABSTRACT, { format: 'txt', minWords: 10, maxWords: 1000 }).stats.inRange === true)
+
+const absNoResult = inspectAbstract([
+  'Object detection is important and widely studied in recent years.',
+  'However, existing methods remain slow in cluttered scenes.',
+  'We propose a single-stage detector and train it on five seeds.',
+  'These results indicate that the design is useful for practical use.',
+].join(' '), { format: 'txt' })
+ok('missing result move is flagged', absIds(absNoResult).includes('move_missing'), JSON.stringify(absNoResult.findings))
+
+const absBgHeavy = inspectAbstract([
+  'Object detection is important and widely studied in recent years.',
+  'However, existing methods remain slow and prior work has not solved this.',
+  'Many researchers have examined this problem from different angles over the past decade.',
+  'The challenge is central because applications increasingly depend on it.',
+  'Prior approaches remain limited and the problem is far from resolved.',
+  'Recent work has not closed this gap, which is important for the field.',
+  'We propose a detector. Accuracy reaches 91.4%. These results indicate progress.',
+].join(' '), { format: 'txt' })
+ok('background-heavy abstract is flagged', absIds(absBgHeavy).includes('background_heavy'), JSON.stringify(absBgHeavy.findings) + ' ' + JSON.stringify(absBgHeavy.stats.moveShares))
+
+const absTense = inspectAbstract([
+  'Object detection was important and was widely studied in recent years.',
+  'We propose a detector and we train it on five seeds.',
+  'Accuracy reached 91.4% on the held-out set.',
+  'These results indicated a clear trend.',
+].join(' '), { format: 'txt' })
+ok('tense convention is measured', typeof absTense.stats.tense.background.present === 'number' && typeof absTense.stats.tense.method.past === 'number', JSON.stringify(absTense.stats.tense))
+ok('abstract findings are advisory', absShort.verdict === 'warn' && absShort.todos.length > 0)
+lossless(absGood, 'abstract assessment')
+lossless(inspectAbstract(''), 'empty abstract')
+
+// ------------------------------------------- section voice distribution
+const VOICE_DOC = [
+  '\\section{Methods}',
+  'The model was trained on five seeds. The data were split by a fixed rule. All baselines were evaluated under the same setting.',
+  '',
+  '\\section{Discussion}',
+  'It was observed that accuracy improved. It was found that latency was reduced. It was noted that the trend was stable.',
+  '',
+  '\\section{Conclusion}',
+  'We have shown that the method works. The findings suggest a clear path forward.',
+].join('\n')
+const voice = sectionVoice(VOICE_DOC, { format: 'tex' })
+const voiceKinds = report => report.findings.map(f => `${f.section}:${f.severity}`)
+ok('voice splits into IMRaD sections', voice.sections.length === 3 && voice.sections.map(s => s.section).join(',') === 'methods,discussion,conclusion', JSON.stringify(voice.sections.map(s => s.section)))
+ok('voice counts passive sentences per section', voice.sections[0].sentences >= 3 && voice.sections[0].passiveSentences >= 3, JSON.stringify(voice.sections[0]))
+ok('methods section has a higher comfort line', voice.sections.find(s => s.section === 'methods').comfort > voice.sections.find(s => s.section === 'discussion').comfort, JSON.stringify(voice.sections))
+ok('passive discussion is flagged', voice.findings.some(f => f.section === 'discussion'), JSON.stringify(voiceKinds(voice)))
+ok('discussion flag is medium, methods is low', voice.findings.some(f => f.section === 'discussion' && f.severity === 'medium') && voice.findings.some(f => f.section === 'methods' && f.severity === 'low'), JSON.stringify(voiceKinds(voice)))
+ok('active conclusion is not flagged', !voice.findings.some(f => f.section === 'conclusion'), JSON.stringify(voiceKinds(voice)))
+ok('voice fix is actionable', voice.findings.some(f => f.fix.includes('we observed') || f.fix.includes('we measured')), JSON.stringify(voice.findings.map(f => f.fix)))
+
+const ACTIVE_MD = '# Discussion\nWe observed a clear trend. Our results show a stable gain. The data support our claim.\n\n# Methods\nWe trained five seeds. We evaluated every baseline.'
+const activeVoice = sectionVoice(ACTIVE_MD, { format: 'md' })
+ok('markdown headings are split too', activeVoice.sections.length === 2 && activeVoice.sections[0].section === 'discussion', JSON.stringify(activeVoice.sections.map(s => s.heading)))
+ok('active prose across sections passes', activeVoice.verdict === 'pass' && activeVoice.findings.length === 0, JSON.stringify(activeVoice.findings))
+ok('voice is advisory', voice.verdict === 'warn', voice.verdict)
+lossless(voice, 'section voice')
+lossless(sectionVoice('', {}), 'empty voice')
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

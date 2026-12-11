@@ -1,0 +1,13 @@
+{
+  "id": "caption-markdown-bold-caught",
+  "kind": "false-negative",
+  "probe": "caption",
+  "rule": "markdown_bold",
+  "format": "tex",
+  "family": "caption-hygiene",
+  "input": "**Bad title.** As can be seen, the model demonstrated improvements over every baseline in the table.",
+  "expected": { "finds": true, "includeIds": ["past_tense", "empty_phrase"] },
+  "why": "Markdown 加粗在 \\caption{} 里不渲染，必须 fail；同时过去式与空话短语要各自命中，不能只报一个。",
+  "addedIn": "v1.28",
+  "source": "test/caption.mjs「markdown-bold caption fails」三条断言"
+}

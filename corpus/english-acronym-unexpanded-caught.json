@@ -1,0 +1,13 @@
+{
+  "id": "english-acronym-unexpanded-caught",
+  "kind": "false-negative",
+  "probe": "english",
+  "rule": "acronym_unexpanded",
+  "format": "txt",
+  "family": "english-catch",
+  "input": "We train on a graph.\nWe evaluate using SVM on the same graph.",
+  "expected": { "finds": true },
+  "why": "SVM 首次出现没有全称，豁免表里没有它，必须报出并给出所在行，否则缩写表永远补不齐。",
+  "addedIn": "v1.28",
+  "source": "test/english.mjs「unexpanded acronym is flagged with its line」"
+}

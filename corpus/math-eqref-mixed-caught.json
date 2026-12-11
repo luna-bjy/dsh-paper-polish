@@ -1,0 +1,13 @@
+{
+  "id": "math-eqref-mixed-caught",
+  "kind": "false-negative",
+  "probe": "math",
+  "rule": "eq_ref_style",
+  "format": "tex",
+  "family": "math-catch",
+  "input": "We derive the bound. As shown in Eq. (3), the loss is bounded.\nEquation (4) gives the final form, and (5) is a special case.\n由上式可得模型收敛。",
+  "expected": { "finds": true, "includeIds": ["zh_connective_near_formula"] },
+  "why": "Eq. (3) / Equation (4) / 裸 (5) 三种编号写法混用，加上公式旁的中文连接词，风格必须统一，统一用例的豁免不该掩盖真实混乱。",
+  "addedIn": "v1.28",
+  "source": "test/math.mjs「mixed equation-reference styles are flagged」「Chinese connective near formula is flagged」"
+}

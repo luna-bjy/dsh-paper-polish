@@ -1,0 +1,13 @@
+{
+  "id": "gpt-paragraph-equal-length-ok",
+  "kind": "false-positive",
+  "probe": "gpt",
+  "rule": "para_parallel",
+  "format": "txt",
+  "family": "gpt-paragraph-template",
+  "input": "We trained a logistic regression on 412 student records collected during the spring term.\nThe model reached 74.8% accuracy, with the largest gains on problem sets students had already failed twice.\nTwo courses showed no measurable change; the baseline was already near the task ceiling there.\n\nFeedback arrived too late to use mid-semester, so we moved scoring to a weekly cadence.\nThis cut the reporting lag from 19 days to 4 days and let teachers intervene in time.\nAttention also shifted: students opened reports more often when they arrived before the next assignment.\n\nAll protocols were approved by the ethics board, and participation was voluntary and anonymous.\nWe report accuracy and calibration; vote-level details are not identifiable under our design.\nReplication scripts and splits are available in the repository with the same seed we used.",
+  "expected": { "finds": false, "mustNotInclude": ["para_parallel", "para_uplift", "para_general_turn"] },
+  "why": "三段恰好各三句只是巧合，段首没有同一套骨架、段尾没有集体升华；「句数相同」本身不构成模板段。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs「plain paragraphs of equal size are released」"
+}

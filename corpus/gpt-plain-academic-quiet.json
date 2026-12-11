@@ -1,0 +1,13 @@
+{
+  "id": "gpt-plain-academic-quiet",
+  "kind": "false-positive",
+  "probe": "gpt",
+  "rule": "emdash",
+  "format": "txt",
+  "family": "gpt-register",
+  "input": "We tested an adaptive tutoring model on three courses (n=412 students). Accuracy rose from 61.2% to 74.8% over the spring term, with the largest gains on problem sets students had already failed twice. Two courses showed no measurable change; we think the baseline was already near the task ceiling. Teachers reported that feedback arrived too late to use mid-semester, so we moved scoring to a weekly cadence. That cut the reporting lag from 19 days to 4.",
+  "expected": { "finds": false, "atMost": 0, "mustNotInclude": ["testament", "realm", "plays_role", "not_only", "participle_tail", "rhetorical_selfanswer"] },
+  "why": "这段有人写论文的全部特征：句长参差、数值具体、带保留意见。指纹检测必须在它上面闭嘴，否则任何干净稿子都会被误伤。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs HUMAN fixture +「no signals false-fire on human prose」"
+}

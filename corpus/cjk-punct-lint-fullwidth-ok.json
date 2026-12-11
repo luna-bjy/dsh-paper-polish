@@ -1,0 +1,13 @@
+{
+  "id": "cjk-punct-lint-fullwidth-ok",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "fullwidth_in_latin",
+  "format": "txt",
+  "family": "cjk-punctuation",
+  "input": "本文提出了一种新的方法，并在三个数据集上进行了对比实验。结果表明，该方法的准确率提高了 5.3 个百分点，优于现有基线。",
+  "expected": { "finds": false, "atMost": 0 },
+  "why": "中文句子用全角逗号句号是正确排版，绝不能当成「英文句子混入全角标点」。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs「chinese full-width punctuation is not flagged as latin pollution」"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "cjk-punct-lint-house-brackets",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "citation_glue",
+  "format": "tex",
+  "family": "cjk-punctuation",
+  "input": "该方法优于现有基线，准确率提高了 5.3 个百分点[3]，召回率提高 2.1 个百分点[4]。",
+  "expected": { "finds": false, "mustNotInclude": ["citation_glue", "fullwidth_in_latin"] },
+  "why": "中文期刊house style 就是把标记紧贴数值（个百分点[3]），CJK 场景不该套用英文的 models[12] 粘连规则。",
+  "addedIn": "v1.28",
+  "source": "lib/lint.js CITE_GLUE 注释（Chinese manuscripts write 提升 3.2 个百分点[3] as house style）"
+}

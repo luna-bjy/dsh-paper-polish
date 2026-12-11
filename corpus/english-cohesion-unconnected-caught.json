@@ -1,0 +1,13 @@
+{
+  "id": "english-cohesion-unconnected-caught",
+  "kind": "false-negative",
+  "probe": "english",
+  "rule": "paragraph_cohesion",
+  "format": "txt",
+  "family": "cohesion",
+  "input": "The model was trained on five seeds. The same split was used for every dataset.\n\nAccuracy rose on the held-out benchmark. Memory usage dropped under load.",
+  "expected": { "finds": true },
+  "why": "第二段既无过渡词又与首段主张零重合，是真正的段落断裂，必须报在第二段的行号上。",
+  "addedIn": "v1.28",
+  "source": "test/english.mjs「unconnected paragraphs are flagged」"
+}

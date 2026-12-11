@@ -1,0 +1,13 @@
+{
+  "id": "structure-lint-mess-caught",
+  "kind": "false-negative",
+  "probe": "lint",
+  "rule": "cite_space_after",
+  "format": "tex",
+  "family": "structure-lint",
+  "input": "\\documentclass{article}\n\\begin{document}\n\\section{introduction}\n\\subsubsection{Deep Models}\nPrior work\\cite{smith2020} shows gains. We follow \\cite{lee2021} .\n\\begin{figure}\n\\caption{A pipeline without a period}\n\\includegraphics{C:/Users/me/fig.png}\n\\end{figure}\nAs shown in Figure 3, accuracy rises.\n由式(1)可得对偶形式。\n\\newpage\n\\end{document}",
+  "expected": { "finds": true, "includeIds": ["section_title_case", "level_skip", "stacked_heading", "cite_space_before", "caption_period", "absolute_path", "hardcoded_ref", "hard_pagebreak"] },
+  "why": "小写标题、层级跳级、引用命令前后粘连与多余空格、无句点题注、绝对路径、硬编码 Figure 3、硬分页都要一次抓全，洁净用例的豁免不能把这些一起关掉。",
+  "addedIn": "v1.28",
+  "source": "test/lint.mjs 6b「structure lint detects …」九条断言"
+}

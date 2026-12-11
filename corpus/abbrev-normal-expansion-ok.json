@@ -1,0 +1,13 @@
+{
+  "id": "abbrev-normal-expansion-ok",
+  "kind": "false-positive",
+  "probe": "abbrev",
+  "rule": "multi_form",
+  "format": "txt",
+  "family": "abbrev-catch",
+  "input": "We train a Support Vector Machine (SVM) classifier on the training split.\nSVM is used throughout the remaining experiments.",
+  "expected": { "finds": false, "mustNotInclude": ["multi_form", "case_drift", "first_use_order", "missing_expansion"] },
+  "why": "「全称 (缩写)」正是规范写法，且缩写随后复用；跨章节缩写一致性检查不得把这当成多种写法或顺序错误。",
+  "addedIn": "v1.28",
+  "source": "test/abbrev.mjs「normal full-name expansions pass」"
+}

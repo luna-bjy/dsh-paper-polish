@@ -9,6 +9,8 @@
  */
 
 import { lintText } from '../lib/lint.js'
+import { syntaxComplexity } from '../lib/text.js'
+import { scan } from '../lib/scan.js'
 
 let passed = 0
 let failed = 0
@@ -226,6 +228,26 @@ const auPfData = collectAudit({ source: 'paper.tex', format: 'tex', lint: failLi
 const firstLintTodo = failLint.todos[0]
 ok('a lint finding is not repeated when preflight carries it', auPfData.todos.filter(t => t.includes(firstLintTodo)).length === 1, JSON.stringify(auPfData.todos))
 ok('audit todos are unique', new Set(auPfData.todos).size === auPfData.todos.length, JSON.stringify(auPfData.todos))
+
+// ---------------------------------------------------------------- syntax nesting depth
+const DEEP = 'We evaluated the method that was proposed by the team which developed the framework that handles the datasets that were collected from the sources that we described.'
+const PLAIN = 'We trained the model. It reached high accuracy. Latency stayed low.'
+const deepSyntax = syntaxComplexity([{ text: DEEP }, { text: PLAIN }])
+ok('nesting depth counts stacked clauses', deepSyntax.maxNesting >= 4, JSON.stringify(deepSyntax))
+ok('average nesting is measured', deepSyntax.avgNesting > 1, JSON.stringify(deepSyntax))
+ok('noun phrase length is measured', deepSyntax.avgNounPhraseWords > 0 && deepSyntax.avgNounPhraseWords <= 8, String(deepSyntax.avgNounPhraseWords))
+ok('deep sentences are listed with their clause count', deepSyntax.deepSentences.length >= 1 && deepSyntax.deepSentences[0].nesting >= 4, JSON.stringify(deepSyntax.deepSentences))
+ok('drivers explain why the grade is high', deepSyntax.drivers.some(d => d.includes('从句')) && deepSyntax.drivers.some(d => d.includes('名词短语')), JSON.stringify(deepSyntax.drivers))
+const plainSyntax = syntaxComplexity([{ text: PLAIN }])
+ok('plain prose has shallow nesting', plainSyntax.maxNesting === 0 && plainSyntax.deepSentences.length === 0, JSON.stringify(plainSyntax))
+ok('syntax complexity is advisory metadata', deepSyntax.clausesPerSentence === deepSyntax.avgNesting, JSON.stringify(deepSyntax))
+ok('empty sentences are safe', syntaxComplexity([]).maxNesting === 0)
+
+const deepScan = scan(DEEP, {})
+ok('scan exposes syntax stats', deepScan.stats.syntax !== undefined && deepScan.stats.syntax.maxNesting >= 4, JSON.stringify(deepScan.stats.syntax))
+ok('scan emits a syntax_nesting issue with the drivers', deepScan.issues.some(i => i.rule === 'syntax_nesting' && i.note.includes('从句')), JSON.stringify(deepScan.issues.filter(i => i.rule === 'syntax_nesting')))
+ok('syntax advice is actionable', deepScan.issues.some(i => i.rule === 'syntax_nesting' && i.fix.includes('拆')), JSON.stringify(deepScan.issues.filter(i => i.rule === 'syntax_nesting').map(i => i.fix)))
+ok('plain prose does not trigger syntax_nesting', !scan(PLAIN, {}).issues.some(i => i.rule === 'syntax_nesting'), JSON.stringify(scan(PLAIN, {}).issues.filter(i => i.rule === 'syntax_nesting')))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

@@ -22,11 +22,13 @@ import { guidanceSection, polishSkill } from './lib/guidance.js'
 import { MODES } from './lib/prompts.js'
 import { cloudRewrite, cloudReview, cloudStatus } from './lib/revise.js'
 import { withPreset, PRESET_IDS } from './lib/presets.js'
-import { loadGlossary, saveGlossary, mergeEntries, removeEntries, learnTerms, extractTerms, findConflicts, auditText, glossaryBlock } from './lib/glossary.js'
+import { loadGlossary, saveGlossary, mergeEntries, removeEntries, learnTerms, extractTerms, findConflicts, auditText, auditAbbreviations, glossaryBlock } from './lib/glossary.js'
 import { detectFormat, splitUnits, compareSpans, maskInline, restore, applyUnits, renderReport, polishedPath } from './lib/apply.js'
-import { renderPanel } from './lib/panel.js'
+import { applyPatches as applyStructuredPatches, invertPatches } from './lib/patch.js'
+import { applyGroups, groupPatches, planAdoption } from './lib/groups.js'
+import { renderPanel, panelFromDeGpt } from './lib/panel.js'
 import { runPipeline } from './lib/pipeline.js'
-import { inspectMath, MATH_FINDING_KINDS } from './lib/math.js'
+import { inspectMath, inspectMathProse, MATH_FINDING_KINDS } from './lib/math.js'
 import { wordDiff, renderUnified, renderInlineHtml, renderSideBySideHtml, diffSummary } from './lib/diff.js'
 import { extractFormulas } from './lib/formula.js'
 import { guardUnit, hardReasons, DEFAULT_MIN_RETENTION } from './lib/guard.js'
@@ -38,6 +40,7 @@ import { auditRubric, RUBRIC_IDS } from './lib/rubric.js'
 import { checkRefs, REF_KINDS } from './lib/refs.js'
 import { traceScore } from './lib/trace.js'
 import { assess, prescribe, deai } from './lib/humanize.js'
+import { voiceProfile, voiceFidelity } from './lib/voice.js'
 import { gptSignature, gptPrescribe, deGpt } from './lib/gpt.js'
 import { collectAudit, renderAudit } from './lib/audit.js'
 import { statsNow as cacheStats, top as cacheTop, clear as cacheClear, prune as cachePrune, configure as cacheConfigure } from './lib/cache.js'
@@ -56,11 +59,18 @@ import { recent, record, reset, totals, routingLog, fallbackLog, termLog, guardS
 import { forgetCatalog, spendNow, selectRoutes, callModel, parseJsonObject } from './lib/cloud.js'
 import { extractNumbers } from './lib/text.js'
 import { lintText } from './lib/lint.js'
-import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from './lib/caption.js'
-import { checkBib } from './lib/bib.js'
+import { captionPrompt, lintCaption, buildCaptionMessages, captionRefEcho, CAPTION_MAX_WORDS } from './lib/caption.js'
+import { checkBib, parseBib } from './lib/bib.js'
+import { matchCiteContext, citeDensity, bibFreshness, claimCoverage, crossCheckIds, verifyMetadata } from './lib/bibcontext.js'
 import { checkGrammar } from './lib/grammar.js'
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from './lib/preflight.js'
-import { assessEnglish, sectionPlan, detectSection, SECTION_MOVES } from './lib/english.js'
+import { assessEnglish, sectionPlan, detectSection, inspectAbstract, sectionVoice, SECTION_MOVES } from './lib/english.js'
+import { inspectCitations, inferReferenceTypes } from './lib/citation.js'
+import { runReport, renderReport as renderSummaryReport } from './lib/report.js'
+import { scanDiscourse, discourseBlock } from './lib/discourse.js'
+import { checkFigureNumbers, figmatchTodos } from './lib/figmatch.js'
+import { loadProfile, refreshBaseline, recordDecision, deriveHabits, resetProfile, voicePromptBlock } from './lib/voice-store.js'
+import { findRc, parseRc, normalizeRc, mergeRc, vocabulary as pickVocabulary, limit as pickLimit } from './lib/rc.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -412,7 +422,7 @@ function modelsTool(config, llm) {
 function rewriteTool(config, llm, ctx) {
   return {
     name: 'polish_rewrite',
-    description: 'Rewrite a manuscript excerpt through several cloud models at once, then keep only what passes the deterministic guard: every candidate is checked with the same before/after fact-preservation test used by polish_check, failures are sent back to the model once with the checker report, and the winner is chosen by measured score, retention, and violation count — not by the model claiming it is good. Long input is chunked with a shared fact sheet so terminology stays consistent. Use it when the current model is weak at academic prose, when the user asks for a better version or alternatives, or after polish_scan shows many high-severity issues. Costs cloud tokens; check polish_models first for big jobs.',
+    description: 'Rewrite a manuscript excerpt through several cloud models at once, then keep only what passes the deterministic guard: every candidate is checked with the same before/after fact-preservation test used by polish_check, failures are sent back to the model once with the checker report, and the winner is chosen by measured score, retention, and violation count — not by the model claiming it is good. Every candidate is then re-scored for style regression with gptSignature + assess: a mild voice loss is downweighted, a severe one is inadmissible and the original text is kept. Each adopted rewrite returns an auditable per-sentence changes[] with stable GPT tell ids, shown in the optional decision panel where individual rows can be vetoed. Long input is chunked with a shared fact sheet so terminology stays consistent. Use it when the current model is weak at academic prose, when the user asks for a better version or alternatives, or after polish_scan shows many high-severity issues. Costs cloud tokens; check polish_models first for big jobs.',
     parameters: {
       text: { type: 'string', required: true, description: 'Excerpt to rewrite. Chunked automatically above cloud.chunkChars.' },
       mode: {
@@ -464,6 +474,9 @@ function rewriteTool(config, llm, ctx) {
           unchanged: { type: 'integer' },
           verbatim: { type: 'integer' },
           changed: { type: 'integer' },
+          changes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          style: { type: 'object', additionalProperties: true },
+          styleFallback: { type: 'integer' },
           note: { type: 'string' },
           panelPath: { type: 'string' },
           panelError: { type: 'string' },
@@ -491,6 +504,7 @@ function rewriteTool(config, llm, ctx) {
           `${value.status === 'partial' ? 'PARTIAL' : 'OK'} — ${value.routes?.length ?? 0} routes × ${value.blocks ?? 1} blocks · ${value.mode}/${value.target} · ${value.facts}`,
           value.unitKind ? `段落类型：${UNIT_LABELS[value.unitKind] ?? value.unitKind}（路由来源 ${value.routing?.source ?? 'auto'}）→ ${(value.routing?.routes ?? value.routes ?? []).join(', ')}` : '',
           `guard: ${g.verdict} retention=${m.retention} change=${m.changeRatio} score=${m.scoreBefore}→${m.scoreAfter}${value.flagged ? ` · ⚑ ${value.flagged} 段低于阈值待重写` : ''}${value.unchanged ? ` · ⚠ ${value.unchanged} 块候选未作任何改写` : ''}${value.verbatim ? ` · ${value.verbatim} 块纯公式原样保留` : ''}`,
+          value.style ? `风格准入：句式分 ${value.style.before?.gpt}→${value.style.after?.gpt} · 人声分 ${value.style.before?.human}→${value.style.after?.human}${value.styleFallback ? ` · ⚠ ${value.styleFallback} 段风格劣化已回落原文` : ''}` : '',
           value.english ? `英文写作：${String(value.english.verdict).toUpperCase()} · ${value.english.score ?? 100}/100 · ${(value.english.section ?? '未识别章节')} · ${(value.english.todos ?? []).slice(0, 2).join('；') || '无段落级待改'}` : '',
           value.unchanged && value.unchanged === value.blocks - (value.verbatim ?? 0)
             ? '本轮模型没有实际改动正文：常见于候选只回填公式占位或拒绝改写。建议换 mode（native/concise）、提高 variants，或手工指定 models 路由。'
@@ -503,7 +517,8 @@ function rewriteTool(config, llm, ctx) {
           value.glossary ? `glossary: ${value.glossary} 条术语已作为硬约束注入` : '',
           ...(g.violations ?? []).map(row => `✗ ${row.kind}: ${row.detail}`),
           ...(g.advisories ?? []).slice(0, 5).map(row => `⚠ ${row.kind}: ${row.detail}`),
-          ...(value.perBlock ?? []).map(row => `block ${row.block}: ${row.adopted ? 'adopted' : 'KEPT ORIGINAL'}${row.flagged ? ' ⚑' : ''} ${row.best} [${row.options.map(o => `${o.route}=${o.score}${o.verdict === 'fail' ? '!' : ''}${o.flagged ? '?' : ''}${o.spare ? '(spare)' : ''}`).join(' ')}]`),
+          ...(value.perBlock ?? []).map(row => `block ${row.block}: ${row.adopted ? 'adopted' : 'KEPT ORIGINAL'}${row.flagged ? ' ⚑' : ''}${row.styleRegressed ? ' (style-regressed → original)' : ''} ${row.best} [${row.options.map(o => `${o.route}=${o.score}${o.verdict === 'fail' ? '!' : ''}${o.flagged ? '?' : ''}${o.styleRejected ? '(style!)' : ''}${o.spare ? '(spare)' : ''}`).join(' ')}]`),
+          ...(value.changes ?? []).slice(0, 6).map(row => `  #${row.seq} [${row.id}] ${row.from} → ${row.to} · ${row.why}`),
           ...(value.failures ?? []).map(row => `✗ ${row.route}${row.block ? ` block ${row.block}` : ''}: ${row.error}`),
           value.panelPath ? `决策页：${value.panelPath}` : (value.panelError ? `决策页未写入：${value.panelError}` : ''),
           '',
@@ -520,6 +535,7 @@ function rewriteTool(config, llm, ctx) {
       delete input.minRetention
       // Workspace guard rules extend the profile patch before anything is judged.
       let glossaryHits = 0
+      let injected = 0
       const where = await workspaceOf(ctx, exec)
       if (where.cwd !== undefined) {
         const loadedRules = await loadRules(where.cwd)
@@ -536,10 +552,32 @@ function rewriteTool(config, llm, ctx) {
           input.keepTerms = [...new Set([...(input.keepTerms ?? []), ...block.keepTerms])]
           input.note = [input.note, block.block].filter(Boolean).join('\n')
         }
+        // The writer's own habits (sampled manuscripts plus every edit they adopted or
+        // vetoed) and the paragraph moulds this draft actually shows travel into the
+        // prompt, so the cloud lane stops fighting preferences the author already
+        // expressed. Both are advisory: an unreadable profile never blocks a rewrite.
+        const extra = []
+        try {
+          const stored = await loadProfile(where.cwd)
+          const voiceBlock = voicePromptBlock(stored.profile)
+          if (stored.exists && !voiceBlock.includes('尚未建立')) extra.push(voiceBlock)
+        } catch {
+          // no persisted voice: rewrite under the general academic contract
+        }
+        try {
+          const disc = scanDiscourse(String(input.text ?? ''), { format: detectFormat(String(args?.file ?? '')) })
+          const mould = discourseBlock(disc)
+          if (mould !== '') extra.push(mould)
+        } catch {
+          // cross-paragraph shape is a bonus, not a prerequisite
+        }
+        if (extra.length > 0) input.note = [input.note, ...extra].filter(Boolean).join('\n')
+        injected = extra.length
       }
       const out = await cloudRewrite(llm, input, eff, exec?.signal)
       out.glossary = glossaryHits
       record('rewrite', {
+        voiceInjected: injected,
         status: out.status,
         mode: out.mode,
         kind: out.unitKind,
@@ -558,10 +596,8 @@ function rewriteTool(config, llm, ctx) {
           out.panelError = where.error
           return out
         }
-        const blocks = out.perBlock.map((row, i) => ({
-          id: row.block ?? i + 1,
-          original: row.source ?? '',
-          candidates: (out.candidates ?? [])
+        const blocks = out.perBlock.map((row, i) => {
+          const candidates = (out.candidates ?? [])
             .filter(cand => (cand.block ?? 1) === (row.block ?? i + 1))
             .map(cand => ({
               route: cand.route,
@@ -570,9 +606,18 @@ function rewriteTool(config, llm, ctx) {
               score: cand.score,
               retention: cand.retention,
               change: cand.change,
+              changes: cand.changes ?? [],
               ...(cand.refined ? { refined: true } : {}),
-            })),
-        }))
+            }))
+          return {
+            id: row.block ?? i + 1,
+            original: row.source ?? '',
+            // A style-rejected block has no adoptable candidate text, so show the
+            // rejected route's changelog at block level for per-row veto.
+            changes: candidates.length === 0 ? (row.changes ?? []) : [],
+            candidates,
+          }
+        })
         try {
           const html = renderPanel({
             title: 'polish_rewrite 候选对照',
@@ -669,9 +714,9 @@ async function workspaceOf(ctx, exec) {
 function glossaryTool(config, ctx) {
   return {
     name: 'polish_glossary',
-    description: 'Keep a project-level terminology table so wording stays identical across sections, across cloud routes, and across sessions. Stored atomically in the workspace at .dsh-paper-polish/glossary.json. Actions: show (current table), learn (extract bilingual definition candidates from a passage, writes nothing), add (merge entries), remove, audit (report where a passage violates the agreed forms). polish_rewrite and polish_pipeline read the same table automatically, so building it early pays off on long manuscripts.',
+    description: 'Keep a project-level terminology table so wording stays identical across sections, across cloud routes, and across sessions. Stored atomically in the workspace at .dsh-paper-polish/glossary.json. Actions: show (current table), learn (extract bilingual definition candidates from a passage, writes nothing), add (merge entries), remove, audit (report where a passage violates the agreed forms), audit-abbrev (cross-section acronym consistency: multiple forms, first-use position, case drift, judged against the glossary). polish_rewrite and polish_pipeline read the same table automatically, so building it early pays off on long manuscripts.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['show', 'learn', 'extract', 'conflicts', 'add', 'remove', 'audit', 'branch-list', 'branch-create', 'branch-delete', 'branch-sync', 'branch-push'], description: 'What to do: table work, or branch management (list/create/delete/sync/pull base updates/push selected rows back).' },
+      action: { type: 'string', required: true, enum: ['show', 'learn', 'extract', 'conflicts', 'add', 'remove', 'audit', 'audit-abbrev', 'branch-list', 'branch-create', 'branch-delete', 'branch-sync', 'branch-push'], description: 'What to do: table work, or branch management (list/create/delete/sync/pull base updates/push selected rows back).' },
       text: { type: 'string', description: 'Passage for learn and audit.' },
       file: { type: 'string', description: 'Manuscript path for extract (whole-document candidate scan).' },
       branch: { type: 'string', description: 'Branch scope for show/add/remove/audit (e.g. draft, en, final). Omit or “main” for the base table.' },
@@ -719,6 +764,11 @@ function glossaryTool(config, ctx) {
           removed: { type: 'array', items: { type: 'string' } },
           missing: { type: 'array', items: { type: 'string' } },
           violations: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          verdict: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          note: { type: 'string' },
+          source: { type: 'string' },
           saved: { type: 'boolean' },
           error: { type: 'string' },
         },
@@ -753,6 +803,14 @@ function glossaryTool(config, ctx) {
             ...(value.violations ?? []).map(row => `‼ 段 ${row.sentence} 用了「${row.used}」，应为「${row.term}」 | ${row.excerpt}`),
             ...(value.missing ?? []).map(row => `⚠ 表内术语「${row}」在文中一次都没出现首选写法`),
             (value.violations ?? []).length === 0 && (value.missing ?? []).length === 0 ? '未发现术语违反。' : '',
+          ])
+        }
+        if (value.action === 'audit-abbrev') {
+          return text([
+            `缩写一致性 · ${value.source ?? '(inline)'} · glossary ${value.stats?.glossaryEntries ?? 0} 条 / 缩写 ${value.stats?.acronymRows ?? 0} 条 · ${value.verdict?.toUpperCase() ?? ''}`,
+            ...(value.findings ?? []).map(row => `  ${row.severity === 'medium' ? '⚠' : '·'} 行${row.line} [${row.kind}] ${row.detail} → ${row.fix}`),
+            (value.findings ?? []).length === 0 ? '缩写写法与 glossary 一致。' : '',
+            value.note,
           ])
         }
         if (value.action === 'add') return text([`已保存 ${value.path}`, `新增 ${value.added.join(', ') || '无'}；更新 ${value.updated.join(', ') || '无'}；表内共 ${value.entries.length} 条`])
@@ -834,6 +892,11 @@ function glossaryTool(config, ctx) {
       } else if (action === 'audit') {
         const audit = auditText(String(args?.text ?? ''), active)
         result = { action, path: loaded.path, branch: scope, violations: audit.violations, missing: audit.missing }
+      } else if (action === 'audit-abbrev') {
+        const found = await loadSource(ctx, args, exec, 'GLOSSARY')
+        if (found.error !== undefined) return { action, path: loaded.path, error: found.error, findings: [] }
+        const audit = auditAbbreviations(found.raw, active)
+        result = { action, path: loaded.path, branch: scope, source: found.source, ...audit }
       } else if (action === 'add') {
         const merged = mergeEntries(active ?? loaded.doc, args?.entries ?? [])
         if (scope === 'main') {
@@ -906,9 +969,9 @@ function glossaryTool(config, ctx) {
 function applyTool(config, ctx) {
   return {
     name: 'polish_apply',
-    description: 'Apply rewrites to a manuscript file without ever touching the original. action=plan lists editable units (prose / heading / protected) so you know what may change; action=edit takes units [{index, text}], rejects any unit whose LaTeX/Typst/Markdown commands, formulas, labels, or link targets drifted, rejects units failing polish_check, applies the survivors, and writes a sibling .polished file plus a .polish-report review document when write=true. Use this instead of hand-editing a .tex file, where a stray brace is easy to introduce.',
+    description: 'Apply rewrites to a manuscript file without ever touching the original. action=plan lists editable units (prose / heading / protected) so you know what may change; action=edit takes units [{index, text}], rejects any unit whose LaTeX/Typst/Markdown commands, formulas, labels, or link targets drifted, rejects units failing polish_check, applies the survivors, and writes a sibling .polished file plus a .polish-report review document when write=true. action=patch adopts structured patches [{id, offset, original, replacement}] from polish_gpt repair / polish_humanize deai one row at a time: adopt=[ids] keeps only those rows, reject=[ids] rolls those back, rollback=true inverts the whole set. action=batch does the same for a WHOLE CLASS at once — group the rows (groupBy=kind/tell/risk/size/section), select them with include/exclude rules plus a change-size window, preview the decision with dryRun=true, then apply; every accepted row is re-checked against the manuscript number/citation fingerprint and a row that would move a fact is rolled back and reported. Every row is re-located by its original span and the assembled text passes the fact guard. Use this instead of hand-editing a .tex file, where a stray brace is easy to introduce.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['plan', 'edit'], description: 'Inspect units, or apply edits.' },
+      action: { type: 'string', required: true, enum: ['plan', 'edit', 'patch', 'batch'], description: 'Inspect units, apply whole-unit edits, adopt structured patches row-by-row, or adopt a rule-selected group of them.' },
       file: { type: 'string', description: 'Path relative to the session working directory (.tex/.typ/.md/.txt).' },
       text: { type: 'string', description: 'Inline source when no file is used.' },
       format: { type: 'string', description: 'Override format detection: tex/typ/md/txt.' },
@@ -924,6 +987,26 @@ function applyTool(config, ctx) {
         },
       },
       write: { type: 'boolean', description: 'Write the polished copy and report; default false (preview only).' },
+      patches: {
+        type: 'array',
+        description: 'For patch: structured rows {id, offset, original, replacement} from polish_gpt repair / polish_humanize deai.',
+        items: { type: 'object', additionalProperties: true },
+      },
+      adopt: { type: 'array', items: { type: 'string' }, description: 'For patch: patch ids to accept (default all).' },
+      reject: { type: 'array', items: { type: 'string' }, description: 'For patch: patch ids to roll back (left as original).' },
+      rollback: { type: 'boolean', description: 'For patch: invert the supplied patches (undo a repair) instead of applying them.' },
+      groupBy: { type: 'array', items: { type: 'string' }, description: 'For batch: grouping dimensions — kind/tell/risk/size/section (default kind). A list crosses them.' },
+      includeKinds: { type: 'array', items: { type: 'string' }, description: 'For batch: only adopt rows whose kind is listed, e.g. ["zh_buzzword"].' },
+      excludeKinds: { type: 'array', items: { type: 'string' }, description: 'For batch: skip these kinds, e.g. ["structure"] to leave clause-length edits alone.' },
+      includeTells: { type: 'array', items: { type: 'string' }, description: 'For batch: only adopt rows carrying one of these GPT tell ids.' },
+      excludeTells: { type: 'array', items: { type: 'string' }, description: 'For batch: never adopt rows carrying these tell ids.' },
+      includeRisk: { type: 'array', items: { type: 'string' }, description: 'For batch: risk classes to accept — safe / needs-eye / blocked (blocked is always refused).' },
+      ids: { type: 'array', items: { type: 'string' }, description: 'For batch: explicit allow-list; nothing else is adopted.' },
+      excludeIds: { type: 'array', items: { type: 'string' }, description: 'For batch: explicit deny-list.' },
+      maxChangeChars: { type: 'integer', description: 'For batch: refuse rows whose edit is longer than this many characters.' },
+      minChangeChars: { type: 'integer', description: 'For batch: refuse rows whose edit is shorter than this many characters.' },
+      prefer: { type: 'string', enum: ['aggressive', 'conservative'], description: 'For batch: conservative also skips needs-eye rows, aggressive keeps them.' },
+      dryRun: { type: 'boolean', description: 'For batch: compute the decision and the resulting text without writing; default true.' },
     },
     output: {
       schema: {
@@ -931,6 +1014,8 @@ function applyTool(config, ctx) {
         properties: {
           action: { type: 'string' },
           format: { type: 'string' },
+          patchApplied: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          patchSkipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
           units: { type: 'array', items: { type: 'object', additionalProperties: true } },
           applied: { type: 'integer' },
           rejected: { type: 'array', items: { type: 'object', additionalProperties: true } },
@@ -940,11 +1025,42 @@ function applyTool(config, ctx) {
           reportPath: { type: 'string' },
           snapshot: { type: 'string' },
           preview: { type: 'string' },
+          value: { type: 'string' },
+          groups: { type: 'object', additionalProperties: true },
+          adopted: { type: 'array', items: { type: 'string' } },
+          adoptCount: { type: 'integer' },
+          skipCount: { type: 'integer' },
+          conservation: { type: 'object', additionalProperties: true },
+          dryRun: { type: 'boolean' },
+          decision: { type: 'string' },
           error: { type: 'string' },
         },
       },
       render: (_args, value) => {
-        if (value.error !== undefined) return text([`APPLY ${String(value.action).toUpperCase()}: ${value.error}`])
+        // A non-empty `error` on plan/edit is a hard failure worth its own line; on
+        // patch/batch it is a guard note that belongs under the change list.
+        const hardError = value.error !== undefined && value.error !== '' && value.action !== 'patch' && value.action !== 'batch'
+        if (hardError) return text([`APPLY ${String(value.action).toUpperCase()}: ${value.error}`])
+        if (value.action === 'batch') {
+          const grouped = value.groups ?? {}
+          return text([
+            `batch(${value.format}): 采纳 ${value.adoptCount ?? 0} / ${(grouped.totals?.patches ?? 0)} 条，跳过 ${value.skipCount ?? 0} 条${value.dryRun ? ' · dry-run（未写入）' : ''}${value.error ? ` · ${value.error}` : ''}`,
+            ...(grouped.groups ?? []).slice(0, 12).map(row => `  ▸ ${row.label}：${row.count} 条（风险 ${row.risk}）`),
+            ...(value.patchApplied ?? []).slice(0, 10).map(row => `  ✓ ${row.id} @${row.offset}${row.relocated ? '(重定位)' : ''} ${String(row.original ?? '').slice(0, 36)} → ${String(row.replacement ?? '').slice(0, 36)}`),
+            ...(value.patchSkipped ?? []).slice(0, 8).map(row => `  ✗ ${row.id}: ${row.reason}`),
+            value.decision ? `---\n${value.decision}` : '',
+            value.polishedPath && value.polishedPath !== '(未写入)' ? `输出：${value.polishedPath}` : '',
+          ])
+        }
+        if (value.action === 'patch') {
+          return text([
+            `patch(${value.format}): 采纳 ${value.applied} / ${(value.patchApplied ?? []).length + (value.patchSkipped ?? []).length} 条，跳过 ${(value.patchSkipped ?? []).length} 条${value.error ? ` · ${value.error}` : ''}`,
+            ...(value.patchApplied ?? []).map(row => `  ✓ ${row.id} @${row.offset}${row.relocated ? '(重定位)' : ''} ${String(row.original ?? '').slice(0, 40)} → ${String(row.replacement ?? '').slice(0, 40)}${row.why ? ` (${row.why})` : ''}`),
+            ...(value.patchSkipped ?? []).map(row => `  ✗ ${row.id}: ${row.reason}`),
+            value.polishedPath && value.polishedPath !== '(未写入)' ? `输出：${value.polishedPath}` : '',
+            `---\n${value.value ?? ''}`,
+          ])
+        }
         if (value.action === 'plan') {
           return text([
             `format=${value.format} · ${value.units.length} 段（prose 可改，heading/protected 不动）`,
@@ -982,6 +1098,120 @@ function applyTool(config, ctx) {
       if (raw.trim().length === 0) return { action, error: '没有内容' }
       const format = detectFormat(source !== '' ? source : args?.format)
       const units = splitUnits(raw, format)
+      if (action === 'batch') {
+        // Rule-selected batch adoption. The decision is computed first and shown
+        // before anything is written, because a batch hides a factual change far
+        // more easily than a single row does.
+        const supplied = Array.isArray(args?.patches) ? args.patches : []
+        const groupedEmpty = { groups: [], totals: { patches: 0, groups: 0, safe: 0, needsEye: 0, blocked: 0 } }
+        if (supplied.length === 0) {
+          return {
+            action, format, patchApplied: [], patchSkipped: [], adopted: [], adoptCount: 0, skipCount: 0,
+            groups: groupedEmpty, conservation: { ok: true, checked: 0 }, dryRun: true, decision: '',
+            units, value: raw, preview: '', polishedPath: '(未写入)', formulas: extractFormulas(raw, format).length,
+            error: 'batch 需要 patches（来自 polish_gpt repair / polish_humanize deai 的 structured rows）',
+          }
+        }
+        const list = arr => (Array.isArray(arr) ? arr.filter(x => typeof x === 'string') : undefined)
+        const criteria = {
+          groupBy: list(args?.groupBy) ?? 'kind',
+          ...(list(args?.includeKinds) ? { includeKinds: list(args.includeKinds) } : {}),
+          ...(list(args?.excludeKinds) ? { excludeKinds: list(args.excludeKinds) } : {}),
+          ...(list(args?.includeTells) ? { includeTells: list(args.includeTells) } : {}),
+          ...(list(args?.excludeTells) ? { excludeTells: list(args.excludeTells) } : {}),
+          ...(list(args?.includeRisk) ? { includeRisk: list(args.includeRisk) } : {}),
+          ...(list(args?.ids) ? { ids: list(args.ids) } : {}),
+          ...(list(args?.excludeIds) ? { excludeIds: list(args.excludeIds) } : {}),
+          ...(Number(args?.maxChangeChars) > 0 ? { maxChangeChars: Number(args.maxChangeChars) } : {}),
+          ...(Number(args?.minChangeChars) > 0 ? { minChangeChars: Number(args.minChangeChars) } : {}),
+          ...(args?.prefer === 'conservative' || args?.prefer === 'aggressive' ? { prefer: args.prefer } : {}),
+        }
+        const dryRun = args?.dryRun !== false && args?.write !== true
+        const out = applyGroups(raw, supplied, criteria, { dryRun })
+        const spans = compareSpans(raw, out.text, format)
+        const view = groupPatches(supplied, { by: criteria.groupBy, source: raw })
+        const decision = planAdoption(supplied, criteria, { source: raw }).preview
+        let batchPath = ''
+        if (args?.write === true && !dryRun && out.conservation.ok && spans.ok && out.text !== raw && source.length > 0) {
+          const where = await workspaceOf(ctx, exec)
+          if (where.cwd !== undefined) {
+            const saved = await writeText(join(where.cwd, polishedPath(source)), out.text)
+            if (saved.ok) batchPath = polishedPath(source)
+          }
+        }
+        record('apply', { file: source || '(inline)', action: 'batch', adopted: out.adoptedCount, skipped: out.skippedCount, conserved: out.conservation.ok })
+        const fault = !out.conservation.ok ? '守恒校验未通过：仅预览，未写入' : spans.ok ? '' : '命令/公式漂移：仅预览，未写入'
+        return {
+          action,
+          format,
+          patchApplied: out.applied.map(row => ({ id: row.id, offset: row.offset, original: row.original, replacement: row.replacement, ...(row.relocated ? { relocated: true } : {}) })),
+          patchSkipped: out.skipped,
+          adopted: out.adopted,
+          adoptCount: out.adoptedCount,
+          skipCount: out.skippedCount,
+          groups: view,
+          conservation: out.conservation,
+          dryRun,
+          decision,
+          units,
+          value: out.text,
+          preview: out.text,
+          polishedPath: batchPath || '(未写入)',
+          formulas: extractFormulas(raw, format).length,
+          error: out.error ?? fault,
+        }
+      }
+      if (action === 'patch') {
+        // Structured patches adopt/rollback single changes by stable id. Every
+        // accepted row is re-located against the current text by its original
+        // span; a mismatch is reported, never applied. The assembled text still
+        // goes through the same fact/spans guard as whole-unit edits.
+        const supplied = Array.isArray(args?.patches) ? args.patches : []
+        const rows = args?.rollback === true ? invertPatches(supplied) : supplied
+        const result = applyStructuredPatches(raw, rows, {
+          ...(Array.isArray(args?.adopt) ? { accept: args.adopt } : {}),
+          ...(Array.isArray(args?.reject) ? { reject: args.reject } : {}),
+        })
+        const base = withPreset(config, args?.preset)
+        const spans = compareSpans(raw, result.text, format)
+        // A rollback restores earlier text rather than producing a new rewrite;
+        // its conservation is guaranteed by the patch engine's original-span match,
+        // so the retention-style rewrite guard (which would reject a reversal) is not
+        // applicable. Both directions still require the command/formula spans to hold.
+        const isRollback = args?.rollback === true
+        const outcome = isRollback ? null : guardUnit(raw, result.text, format, {
+          minRetention: base.guard.minRetention,
+          maxChangeRatio: base.maxChangeRatio,
+          protectedPhrases: base.guard.protectedPhrases ?? [],
+          forbidden: base.forbidden ?? [],
+          formulaIsolation: base.guard.formulaIsolation,
+          checkRows: 4,
+        })
+        const conserved = spans.ok && (isRollback || (hardReasons(outcome.reasons).length === 0 && outcome.verdict !== 'fail'))
+        const guardNote = conserved ? '' : `守恒校验未通过（${spans.ok ? '' : '命令/公式漂移 '}${isRollback ? '' : (outcome.reasons ?? []).map(r => r.kind).filter(Boolean).join('/')}）：仅预览，未写入`
+        let patchPath = ''
+        if (args?.write === true && conserved && source.length > 0 && result.text !== raw) {
+          const outPath = polishedPath(source)
+          const where = await workspaceOf(ctx, exec)
+          if (where.cwd !== undefined) {
+            const saved = await writeText(join(where.cwd, outPath), result.text)
+            if (saved.ok) patchPath = outPath
+          }
+        }
+        record('apply', { file: source || '(inline)', action: 'patch', applied: result.applied.length, skipped: result.skipped.length, conserved })
+        return {
+          action,
+          format,
+          patchApplied: result.applied.map(row => ({ id: row.id, offset: row.offset, original: row.original, replacement: row.replacement, kind: row.kind, why: row.why, ...(row.relocated ? { relocated: true } : {}) })),
+          patchSkipped: result.skipped,
+          applied: result.applied.length,
+          formulas: extractFormulas(raw, format).length,
+          value: result.text,
+          polishedPath: patchPath || '(未写入)',
+          error: guardNote === '' ? '' : guardNote,
+          preview: result.text,
+        }
+      }
       if (action === 'plan') {
         return {
           action,
@@ -1268,13 +1498,14 @@ function pipelineTool(config, ctx, llm) {
 function mathTool(config, ctx) {
   return {
     name: 'polish_math',
-    description: 'Statically inspect the mathematics of a manuscript or file: symbols used without a definition, one symbol carrying two meanings, upper/lower case collisions, unit misuse and mixed unit families (mm vs m, K vs °C), subscript and index-range drift, unbalanced braces or unclosed maths environments, and broken or duplicated label references. Read-only and warning-only — it never rewrites a formula, and formula blocks are never sent to a model, so a notation problem is reported with its line number for a human to decide. Run it before submission, after a rewrite, and whenever a reviewer says the notation is inconsistent.',
+    description: 'Statically inspect the mathematics of a manuscript or file: symbols used without a definition, one symbol carrying two meanings, upper/lower case collisions, unit misuse and mixed unit families (mm vs m, K vs °C), subscript and index-range drift, unbalanced braces or unclosed maths environments, and broken or duplicated label references. prose=true adds the math-prose conventions check — Eq. (n)/Equation (n)/(n) style uniformity, variable-definition sentences, and Chinese-style connectives next to formulas — sharing the same line index. Read-only and warning-only — it never rewrites a formula, and formula blocks are never sent to a model, so a notation problem is reported with its line number for a human to decide. Run it before submission, after a rewrite, and whenever a reviewer says the notation is inconsistent.',
     parameters: {
       text: { type: 'string', description: 'Manuscript excerpt to inspect (use file instead for a whole document).' },
       file: { type: 'string', description: 'Path relative to the session working directory.' },
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
       limit: { type: 'integer', description: `Maximum findings returned; default ${config.issueLimit}.` },
       checkRefs: { type: 'boolean', description: 'Also validate \\label / \\eqref and Typst <label> / @refs; default true.' },
+      prose: { type: 'boolean', description: 'Also run the math-prose conventions check (eq-ref style, variable definitions, Chinese connectives near formulas); default false.' },
     },
     output: {
       schema: {
@@ -1287,6 +1518,7 @@ function mathTool(config, ctx) {
           findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
           symbols: { type: 'array', items: { type: 'object', additionalProperties: true } },
           formulas: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          proseReport: { type: 'object', additionalProperties: true },
           kinds: { type: 'array', items: { type: 'string' } },
           omitted: { type: 'integer' },
           note: { type: 'string' },
@@ -1302,6 +1534,8 @@ function mathTool(config, ctx) {
           ...(value.findings ?? []).map(row => `${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} ${row.where} [${row.kind}] ${row.detail}${row.fix ? ` → ${row.fix}` : ''}${row.excerpt ? ` | ${row.excerpt}` : ''}`),
           value.omitted > 0 ? `… ${value.omitted} 条未列出（提高 limit 查看）。` : '',
           (value.symbols ?? []).length > 0 ? `符号表 top: ${value.symbols.slice(0, 12).map(row => `${row.display}×${row.count}${row.defined ? '' : '?'}`).join(' ')}` : '',
+          value.proseReport ? `数学叙述规范 · ${value.proseReport.verdict?.toUpperCase()} · 引用写法 ${(value.proseReport.stats?.eqStyles ?? []).join('/') || '无'} · 未定义变量 ${value.proseReport.stats?.undefVars ?? 0} · 中文式连接 ${value.proseReport.stats?.zhConnectives ?? 0}` : '',
+          ...(value.proseReport?.findings ?? []).map(row => `  ${row.severity === 'medium' ? '⚠' : '·'} 行${row.line} [${row.kind}] ${row.detail}${row.fix ? ` → ${row.fix}` : ''}`),
         ])
       },
     },
@@ -1310,6 +1544,9 @@ function mathTool(config, ctx) {
       if (loaded.error !== undefined) return { verdict: 'clean', error: loaded.error, stats: {}, findings: [], symbols: [], omitted: 0, note: '', source: loaded.source ?? '', format: loaded.format ?? 'tex' }
       const format = loaded.format
       const out = inspectMath(loaded.raw, { format, limit: args?.limit, checkRefs: args?.checkRefs !== false })
+      const proseReport = args?.prose === true
+        ? inspectMathProse(loaded.raw, { format, limit: args?.limit })
+        : undefined
       record('math', { source: loaded.source, verdict: out.verdict, findings: out.findings.length, formulas: out.stats.formulas })
       return {
         ...out,
@@ -1317,6 +1554,7 @@ function mathTool(config, ctx) {
         format,
         kinds: MATH_FINDING_KINDS,
         formulas: extractFormulas(loaded.raw, format).map(span => ({ kind: span.kind, line: span.line, raw: span.raw.slice(0, 120) })),
+        ...(proseReport ? { proseReport } : {}),
       }
     },
   }
@@ -1488,6 +1726,8 @@ function versionsTool(config, ctx) {
         type: 'object', additionalProperties: false,
         properties: {
           action: { type: 'string' },
+          file: { type: 'string' },
+          snapshotId: { type: 'string' },
           path: { type: 'string' },
           exists: { type: 'boolean' },
           snapshots: { type: 'array', items: { type: 'object', additionalProperties: true } },
@@ -1761,6 +2001,8 @@ function humanizeTool(config, ctx) {
       features: { type: 'object', additionalProperties: true },
       rhythm: { type: 'object', additionalProperties: true },
       stance: { type: 'object', additionalProperties: true },
+      voice: { type: 'object', additionalProperties: true },
+      voiceFidelity: { type: 'object', additionalProperties: true },
       trace: { type: 'object', additionalProperties: true },
       rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
       note: { type: 'string' },
@@ -1772,6 +2014,7 @@ function humanizeTool(config, ctx) {
       changed: { type: 'boolean' },
       strength: { type: 'string' },
       edits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      patches: { type: 'array', items: { type: 'object', additionalProperties: true } },
       skipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
       scoreBefore: { type: 'integer' },
       scoreAfter: { type: 'integer' },
@@ -1803,7 +2046,7 @@ function humanizeTool(config, ctx) {
 
   return {
     name: 'polish_humanize',
-    description: 'Make the manuscript read like a person wrote it. Measures six human-voice dimensions a reviewer actually notices — sentence-length burstiness, opening variety, evidence anchoring, dictionary clichés, stance calibration (unhedged absolutes and hedge soup alike), paragraph symmetry — and scores 人味 0–100. Actions: assess (numbers only), prescribe (an ordered fix list with the exact move per line), deai (a deterministic zero-token rewrite that only strips framing clichés, compresses nominalisations and swaps model-favourite words; every edit is re-checked and rolled back if it disturbs a number, citation, formula or locked phrase), rewrite (deai first, then a cloud pass pointed at the remaining prescriptions, guard-gated, falls back to the local text if the cloud fails). Boilerplate that needs a fact to replace it is never auto-deleted: it is listed for the author.',
+    description: 'Make the manuscript read like a person wrote it. Measures six human-voice dimensions a reviewer actually notices — sentence-length burstiness, opening variety, evidence anchoring, dictionary clichés, stance calibration (unhedged absolutes and hedge soup alike), paragraph symmetry — and scores 人味 0–100. Actions: assess (numbers only), prescribe (an ordered fix list with the exact move per line), deai (a deterministic zero-token rewrite that only strips framing clichés, compresses nominalisations and swaps model-favourite words; every edit is re-checked and rolled back if it disturbs a number, citation, formula or locked phrase), rewrite (deai first, then a cloud pass pointed at the remaining prescriptions, guard-gated, falls back to the local text if the cloud fails). Boilerplate that needs a fact to replace it is never auto-deleted: it is listed for the author. assess also returns a cross-document author-voice profile (sentence-length histogram, connective balance, contraction habit); deai/rewrite return voiceFidelity — the distance from the result back to the original author voice — so a rewrite that scores higher but sounds like someone else is flagged.',
     parameters: {
       action: { type: 'string', required: true, enum: ['assess', 'prescribe', 'deai', 'rewrite'], description: 'What to do.' },
       text: { type: 'string', description: 'Passage (use file for a whole document).' },
@@ -1827,6 +2070,7 @@ function humanizeTool(config, ctx) {
             `节奏 CV ${f.burstiness?.cv}（目标 0.5–0.9，${f.burstiness?.verdict}）· 句首多样 ${f.openers?.diversity}（${f.openers?.verdict}）· 证据句占比 ${Math.round((f.evidence?.ratio ?? 0) * 100)}%（${f.evidence?.verdict}）`,
             `词表痕迹 ${f.cliches?.hits} 处（${f.cliches?.verdict}）· 空转评价 ${f.tells?.count} 处（${f.tells?.verdict}）· 段落形状 ${f.structure?.verdict}（句数标准差 ${f.structure?.sd}）`,
             `立场：无据强断言 ${f.stance?.unhedged} · 限定堆叠 ${f.stance?.overHedged}（${f.stance?.verdict}）`,
+            value.voice ? `作者声音画像：${value.voice.lang} · 句长直方图 [${(value.voice.length?.histogram ?? []).join(', ')}] · 连接词 ${value.voice.connectives?.total}/句（转折 ${value.voice.connectives?.contrast} / 因果 ${value.voice.connectives?.causal}）` : '',
             value.note,
           ])
         }
@@ -1845,6 +2089,7 @@ function humanizeTool(config, ctx) {
           ...(value.edits ?? []).slice(0, 24).map(edit => `  ✓ L${edit.line} [${edit.kind}] ${edit.from} → ${edit.to}   (${edit.why})`),
           ...(value.skipped ?? []).slice(0, 8).map(skip => `  ✗ 跳过 [${skip.kind}] ${skip.from}：${skip.reason}`),
           value.edits.length > 24 ? `… 另有 ${value.edits.length - 24} 处改动` : '',
+          value.voiceFidelity ? `作者声音保真：距离 ${value.voiceFidelity.distance}/${value.voiceFidelity.threshold}（${value.voiceFidelity.preserved ? '保持' : '偏离，建议回落'}）` : '',
         ]
         if (value.action === 'rewrite') {
           lines.push(`云端：${value.cloud}${value.routes?.length ? ` · 采纳 ${(value.routes ?? []).join(' → ')}` : ''}${value.guard?.verdict ? ` · 守卫 ${value.guard.verdict}（保留率 ${value.guard.retention === undefined ? '—' : `${Math.round(value.guard.retention * 100)}%`}${(value.guard.reasons ?? []).length ? ` · ${value.guard.reasons.join('/')}` : ''}）` : ''}${value.cloudError ? ` · 云端未采纳：${value.cloudError}` : ''}`)
@@ -1879,6 +2124,7 @@ function humanizeTool(config, ctx) {
         text: '',
         changed: false,
         edits: [],
+        patches: [],
         skipped: [],
         scoreBefore: 0,
         scoreAfter: 0,
@@ -1886,6 +2132,8 @@ function humanizeTool(config, ctx) {
         verdictBefore: '',
         verdictAfter: '',
         residualAfter: 0,
+        voice: undefined,
+        voiceFidelity: undefined,
         aiFlavourBefore: 0,
         aiFlavourAfter: 0,
         burstinessBefore: 0,
@@ -1909,6 +2157,7 @@ function humanizeTool(config, ctx) {
             features: report.features,
             rhythm: report.rhythm,
             stance: report.stance,
+            voice: voiceProfile(loaded.raw),
             trace: report.trace,
             note: report.note,
           }
@@ -2025,6 +2274,7 @@ function humanizeTool(config, ctx) {
         text: final.text,
         changed: final.changed,
         edits: final.edits,
+        patches: final.patches ?? [],
         skipped: final.skipped,
         scoreBefore: final.scoreBefore,
         scoreAfter,
@@ -2036,6 +2286,8 @@ function humanizeTool(config, ctx) {
         aiFlavourAfter: final.aiFlavourAfter,
         burstinessBefore: final.burstinessBefore,
         burstinessAfter: after?.features?.burstiness?.cv ?? final.burstinessAfter,
+        voice: voiceProfile(loaded.raw),
+        voiceFidelity: final.changed ? voiceFidelity(loaded.raw, final.text) : undefined,
         remaining: final.remaining,
         cloud: action === 'rewrite' ? (cloudNote || '未采纳云端结果') : '',
         cloudError,
@@ -2094,11 +2346,14 @@ function gptTool(config, ctx) {
       items: { type: 'array', items: { type: 'object', additionalProperties: true } },
       counts: { type: 'object', additionalProperties: true },
       safeAutoCount: { type: 'integer' },
+      paragraphs: { type: 'object', additionalProperties: true },
       summary: { type: 'string' },
       text: { type: 'string' },
       changed: { type: 'boolean' },
       edits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      changes: { type: 'array', items: { type: 'object', additionalProperties: true } },
       skipped: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      patches: { type: 'array', items: { type: 'object', additionalProperties: true } },
       scoreBefore: { type: 'integer' },
       scoreAfter: { type: 'integer' },
       delta: { type: 'integer' },
@@ -2109,12 +2364,14 @@ function gptTool(config, ctx) {
       remaining: { type: 'object', additionalProperties: true },
       note: { type: 'string' },
       path: { type: 'string' },
+      panelPath: { type: 'string' },
+      panelError: { type: 'string' },
       error: { type: 'string' },
     },
   }
   return {
     name: 'polish_gpt',
-    description: 'Target the reason a GPT-written paper “does not read like a person”, which is sentence CONSTRUCTION, not vocabulary. detect scores the model’s structural tells — em-dash parentheticals, “not just X but Y”, “not only … but also”, A/B-and-C tricolons, “, thereby underscoring …” participle tails, rhetorical self-answers, “plays a pivotal role”, “a testament to”, “in the realm of”, “By leveraging X, we …”, uniform sentence length — with per-sentence rows and density. prescribe turns each hit into an ordered structural fix (the rewrite move, never silently applied). repair is a deterministic zero-token pass that only performs provably safe edits (em-dash → comma, tautology pairs, empty sentence-initial framing), re-checking every change so a number, citation, formula or locked phrase can never move, and rolling the edit back if it would. Use this when the user says the English “sounds like ChatGPT wrote it” — run detect, repair the free wins, then hand the remaining structural prescriptions to polish_rewrite (mode native) or to the author.',
+    description: 'Target the reason a GPT-written paper “does not read like a person”, which is sentence CONSTRUCTION, not vocabulary. detect scores the model’s structural tells — em-dash parentheticals, “not just X but Y”, “not only … but also”, A/B-and-C tricolons, “, thereby underscoring …” participle tails, rhetorical self-answers, “plays a pivotal role”, “a testament to”, “in the realm of”, “By leveraging X, we …”, uniform sentence length — with per-sentence rows and density. prescribe turns each hit into an ordered structural fix (the rewrite move, never silently applied). repair is a deterministic zero-token pass that only performs provably safe edits (em-dash → comma, tautology pairs, empty sentence-initial framing), re-checking every change so a number, citation, formula or locked phrase can never move, and rolling the edit back if it would. detect also scores paragraph-level templates (three look-alike blocks, uplift closers, generalize→turn→elevate moulds) that a sentence scanner cannot see. repair returns a per-sentence changes[] whose tell ids all resolve in GPT_TELL_SUMMARY, plus structured patches [{id, offset, original, replacement}] that polish_apply(action=patch) can adopt or roll back one row at a time; panel=true writes an HTML page with a veto checkbox per change. Use this when the text “sounds like ChatGPT wrote it” — run detect, repair the free wins, then hand the remaining structural prescriptions to polish_rewrite (mode native) or to the author.',
     parameters: {
       action: { type: 'string', required: true, enum: ['detect', 'prescribe', 'repair'], description: 'detect = score + rows; prescribe = structural fix list; repair = safe deterministic pass.' },
       text: { type: 'string', description: 'Passage (use file for a whole document).' },
@@ -2122,6 +2379,7 @@ function gptTool(config, ctx) {
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
       limit: { type: 'integer', description: 'Rows / prescriptions / edits to return; default 40-200.' },
       write: { type: 'boolean', description: 'For repair: write a sibling .degpt file. The original is never touched.' },
+      panel: { type: 'boolean', description: 'For repair: also write an HTML page listing each changelog row with a veto checkbox; default false.' },
     },
     output: {
       schema,
@@ -2134,11 +2392,12 @@ function gptTool(config, ctx) {
           return text([
             head,
             `句 ${st.sentences} · 命中 ${st.hits} · 构造类型 ${st.distinctConstructs} · 破折号 ${st.emDashes} · 句长CV ${st.lengthCV} · 高风险句 ${st.heavy}`,
-            (fam.marketing || fam.academic)
-              ? `营销腔 ${fam.marketing?.hits ?? 0} 处（${fam.marketing?.constructs ?? 0} 类）｜学术腔 ${fam.academic?.hits ?? 0} 处（${fam.academic?.per100 ?? 0}/100 句${fam.academic?.cluster ? ' · 共现签名 ⚑' : ''}）${(value.openingScore != null && value.openingScore !== value.score) ? ` · 开篇/摘要分 ${value.openingScore}` : ''}`
+            (fam.marketing || fam.academic || fam.zh)
+              ? `营销腔 ${fam.marketing?.hits ?? 0} 处（${fam.marketing?.constructs ?? 0} 类）｜学术腔 ${fam.academic?.hits ?? 0} 处（${fam.academic?.per100 ?? 0}/100 句${fam.academic?.cluster ? ' · 共现签名 ⚑' : ''}）｜中文腔 ${fam.zh?.hits ?? 0} 处（${fam.zh?.constructs ?? 0} 类${fam.zh?.score ? ` · 分 ${Math.round(fam.zh.score)}` : ''}）${(value.openingScore != null && value.openingScore !== value.score) ? ` · 开篇/摘要分 ${value.openingScore}` : ''}`
               : '',
             ...(value.signals ?? []).slice(0, 12).map(s => `  · [${s.lang}] ${s.label} ×${s.count}（权 ${s.weight}）— ${s.move}`),
             (value.rows ?? []).filter(r => r.risk >= 6).slice(0, 10).map(r => `  ⚑ 行 ${r.line} 句 ${r.index} [${r.risk}] ${r.flags.join('/')} | ${r.excerpt}`),
+            (value.paragraphs?.signals ?? []).map(s => `  ¶ [${s.id}] ${s.label} ×${s.count}：${s.why}`),
             value.omitted > 0 ? `… 另有 ${value.omitted} 行未列出` : '',
             value.note,
           ])
@@ -2156,9 +2415,10 @@ function gptTool(config, ctx) {
         return text([
           head,
           `本地结构改写：改动 ${value.edits.length} 处 · 跳过 ${value.skipped.length} 处可能伤及事实 · 句式分 ${value.scoreBefore} → ${value.scoreAfter}（${value.delta >= 0 ? '+' : ''}${value.delta}）· 判定 ${value.verdictBefore} → ${value.verdictAfter}`,
-          ...(value.edits ?? []).slice(0, 24).map(e => `  ✓ [${e.kind}] ${e.from} → ${e.to}   (${e.why})`),
+          ...(value.changes ?? []).slice(0, 24).map(row => `  ✓ #${row.seq} [${row.id}] ${row.from} → ${row.to}   (${row.why})`),
           ...(value.skipped ?? []).slice(0, 6).map(s => `  ✗ 跳过 ${s.from}：${s.reason}`),
           value.path !== '' && value.path !== undefined ? `已写出 ${value.path}（原件未改动）` : '',
+          value.panelPath ? `逐句否决页：${value.panelPath}` : (value.panelError ? `否决页未写入：${value.panelError}` : ''),
           (value.remaining?.items ?? []).length > 0 ? `仍需结构改写：${(value.remaining.items ?? []).map(i => i.label).join('、')}` : '',
           value.note,
         ])
@@ -2168,18 +2428,18 @@ function gptTool(config, ctx) {
       const action = ['detect', 'prescribe', 'repair'].includes(args?.action) ? args.action : 'detect'
       const loaded = await loadSource(ctx, args, exec, 'GPT')
       if (loaded.error !== undefined) {
-        return { action, ok: false, score: 0, verdict: '', density: 0, families: {}, openingScore: 0, signals: [], rows: [], omitted: 0, stats: {}, items: [], counts: {}, safeAutoCount: 0, summary: '', text: '', changed: false, edits: [], skipped: [], scoreBefore: 0, scoreAfter: 0, delta: 0, verdictBefore: '', verdictAfter: '', densityBefore: 0, densityAfter: 0, remaining: {}, path: '', note: '', source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'tex', error: loaded.error }
+        return { action, ok: false, score: 0, verdict: '', density: 0, families: {}, paragraphs: {}, openingScore: 0, signals: [], rows: [], omitted: 0, stats: {}, items: [], counts: {}, safeAutoCount: 0, summary: '', text: '', changed: false, edits: [], changes: [], skipped: [], scoreBefore: 0, scoreAfter: 0, delta: 0, verdictBefore: '', verdictAfter: '', densityBefore: 0, densityAfter: 0, remaining: {}, path: '', panelPath: '', panelError: '', note: '', source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'tex', error: loaded.error }
       }
       const format = loaded.format ?? 'tex'
       if (action === 'detect') {
         const out = gptSignature(loaded.raw, { limit: args?.limit ?? 40 })
         record('gpt', { action, score: out.score, density: out.density })
-        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, openingScore: out.openingScore ?? out.score, signals: out.signals, rows: out.rows, omitted: out.omitted, stats: out.stats, note: out.note }
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, signals: out.signals, rows: out.rows, omitted: out.omitted, stats: out.stats, note: out.note }
       }
       if (action === 'prescribe') {
         const out = gptPrescribe(loaded.raw, { limit: args?.limit ?? 24 })
         record('gpt', { action, score: out.score, items: out.items.length })
-        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, openingScore: out.openingScore ?? out.score, items: out.items, omitted: out.omitted, counts: out.counts, safeAutoCount: out.safeAutoCount, stats: out.stats, summary: out.summary, note: out.note }
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, items: out.items, omitted: out.omitted, counts: out.counts, safeAutoCount: out.safeAutoCount, stats: out.stats, summary: out.summary, note: out.note }
       }
       // repair
       const out = deGpt(loaded.raw, { format, limit: args?.limit ?? 200 })
@@ -2193,8 +2453,25 @@ function gptTool(config, ctx) {
           if (saved.ok) path = target
         }
       }
-      record('gpt', { action, from: out.scoreBefore, to: out.scoreAfter, edits: out.edits.length })
-      return { action, ok: true, error: '', source: loaded.source || '(inline)', format, text: out.text, changed: out.changed, edits: out.edits, skipped: out.skipped, scoreBefore: out.scoreBefore, scoreAfter: out.scoreAfter, delta: out.delta, verdictBefore: out.verdictBefore, verdictAfter: out.verdictAfter, densityBefore: out.densityBefore, densityAfter: out.densityAfter, density: out.densityAfter, remaining: out.remaining, score: out.scoreAfter, verdict: out.verdictAfter, path, note: out.note }
+      let panelPath = ''
+      let panelError = ''
+      if (args?.panel === true) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.cwd === undefined) panelError = where.error
+        else {
+          try {
+            const html = renderPanel(panelFromDeGpt(loaded.raw, out))
+            const target = config.panelFile.replace(/\.html$/, '.degpt.html')
+            const saved = await writeText(join(where.cwd, target), html)
+            if (saved.ok) panelPath = join(where.cwd, target)
+            else panelError = saved.error
+          } catch (error) {
+            panelError = String(error?.message ?? error)
+          }
+        }
+      }
+      record('gpt', { action, from: out.scoreBefore, to: out.scoreAfter, edits: out.edits.length, changes: out.changes.length })
+      return { action, ok: true, error: '', source: loaded.source || '(inline)', format, text: out.text, changed: out.changed, edits: out.edits, changes: out.changes, patches: out.patches, skipped: out.skipped, scoreBefore: out.scoreBefore, scoreAfter: out.scoreAfter, delta: out.delta, verdictBefore: out.verdictBefore, verdictAfter: out.verdictAfter, densityBefore: out.densityBefore, densityAfter: out.densityAfter, density: out.densityAfter, remaining: out.remaining, score: out.scoreAfter, verdict: out.verdictAfter, path, panelPath, panelError, note: out.note }
     },
   }
 }
@@ -3159,6 +3436,9 @@ function lintTool(config, ctx) {
           note: { type: 'string' },
           source: { type: 'string' },
           format: { type: 'string' },
+          configPath: { type: 'string' },
+          configWarnings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          ignoredKeys: { type: 'array', items: { type: 'string' } },
           error: { type: 'string' },
         },
       },
@@ -3188,14 +3468,21 @@ function lintTool(config, ctx) {
         }
       }
       const format = loaded.format ?? 'tex'
+      const rc = await projectConfig(ctx, exec)
+      const eff = rc.merged?.effective ?? {}
+      const strongWords = eff.words?.strongClaims
       const out = lintText(loaded.raw, {
         format,
         gptLimit: args?.gptLimit ?? 45,
-        hedgingLimit: Number.isFinite(Number(args?.hedgingLimit)) ? Math.max(0, Math.floor(Number(args.hedgingLimit))) : 2,
-        ...(Number.isFinite(Number(args?.passiveLimit)) ? { passiveLimit: Number(args.passiveLimit) } : {}),
+        hedgingLimit: Number.isFinite(Number(args?.hedgingLimit)) ? Math.max(0, Math.floor(Number(args.hedgingLimit))) : pickLimit(eff, 'hedgingLimit', 2),
+        ...(Number.isFinite(Number(args?.passiveLimit)) ? { passiveLimit: Number(args.passiveLimit) } : (eff.limits?.passiveLimit !== undefined ? { passiveLimit: eff.limits.passiveLimit } : {})),
+        ...(strongWords?.replace?.length ? { strongWords: strongWords.replace } : (strongWords?.extend?.length ? { extraStrong: strongWords.extend } : {})),
         limit: args?.limit ?? 80,
       })
-      return { ...out, source: loaded.source || '(inline)', format, error: '' }
+      return {
+        ...out, source: loaded.source || '(inline)', format, error: '',
+        ...(rc.found ? { configPath: rc.path, configWarnings: rc.warnings, ignoredKeys: rc.ignoredKeys } : {}),
+      }
     },
   }
 }
@@ -3204,9 +3491,9 @@ function lintTool(config, ctx) {
 function captionTool(config, ctx, llm) {
   return {
     name: 'polish_caption',
-    description: 'Draft and check LaTeX figure/table captions. action=draft builds a top-conference caption prompt (bold \\textbf{Short Title} lead, 2–4 sentences: what it shows, the takeaway with the number, how to read axes/units/legend, present tense, <80 words for a figure / <60 for a table, (a)(b) subfigure walkthrough, \\cite/\\ref/\\label keys untouched, numbers and units byte-identical, no Markdown bold), sends it through the cloud lane, then lints the result. action=lint only runs the mechanical checks — on args.caption, args.text, or every \\caption{} found in the file. Verdict is fail (Markdown bold/heading/list, empty) > warn (past tense, hollow phrasing, over the cap, missing bold title) > pass (only info: undefined acronyms, table columns/units unexplained, a lone (a), no self-reference). Nothing is written to disk; the original manuscript is never modified.',
+    description: 'Draft and check LaTeX figure/table captions. action=echo checks caption↔body integration (every \\caption must be \\ref-referenced from the body and share its topical terms with the prose). action=draft builds a top-conference caption prompt (bold \\textbf{Short Title} lead, 2–4 sentences: what it shows, the takeaway with the number, how to read axes/units/legend, present tense, <80 words for a figure / <60 for a table, (a)(b) subfigure walkthrough, \\cite/\\ref/\\label keys untouched, numbers and units byte-identical, no Markdown bold), sends it through the cloud lane, then lints the result. action=lint only runs the mechanical checks — on args.caption, args.text, or every \\caption{} found in the file. Verdict is fail (Markdown bold/heading/list, empty) > warn (past tense, hollow phrasing, over the cap, missing bold title) > pass (only info: undefined acronyms, table columns/units unexplained, a lone (a), no self-reference). Nothing is written to disk; the original manuscript is never modified.',
     parameters: {
-      action: { type: 'string', required: true, enum: ['draft', 'lint'], description: 'draft = ask a model then lint; lint = mechanical check only.' },
+      action: { type: 'string', required: true, enum: ['draft', 'lint', 'echo'], description: 'draft = ask a model then lint; lint = mechanical caption check; echo = caption↔body ref/term integration.' },
       kind: { type: 'string', enum: ['figure', 'table'], description: 'Caption kind; decides the word cap (80 / 60). Default figure.' },
       file: { type: 'string', description: 'LaTeX source to read (for lint: its \\caption{} blocks are all checked).' },
       text: { type: 'string', description: 'Inline caption text, or the source excerpt draft must stay faithful to.' },
@@ -3221,6 +3508,7 @@ function captionTool(config, ctx, llm) {
       subfigures: { type: 'array', items: { type: 'string' }, description: 'Panels in order → (a) … (b) …' },
       definedAcronyms: { type: 'array', items: { type: 'string' }, description: 'Acronyms already defined elsewhere in the paper; anything else is listed as info.' },
       maxWords: { type: 'integer', description: 'Override the length cap (default 80 figure / 60 table).' },
+      minOverlap: { type: 'number', description: 'For action=echo: minimum caption↔body term overlap (0..1, default 0.12).' },
       lang: { type: 'string', enum: ['en', 'zh'], description: 'Caption language; LaTeX markup stays LaTeX either way.' },
       styleNote: { type: 'string', description: 'Venue contract to obey in wording.' },
       models: { type: 'array', items: { type: 'string' }, description: 'Explicit "provider/model" routes for draft.' },
@@ -3253,7 +3541,16 @@ function captionTool(config, ctx, llm) {
           hint: { type: 'string' },
         },
       },
-      render: (_args, value) => text([
+      render: (_args, value) => {
+        if (value.action === 'echo' && (value.error === undefined || value.error === '')) {
+          return text([
+            `${value.verdict === 'pass' ? '✓ PASS' : '⚠ WARN'} — 题注正文呼应 · ${value.source ?? ''} · caption ${value.stats?.captions ?? 0} · 被引用 ${value.stats?.referenced ?? 0}`,
+            ...(value.captions ?? []).map(c => `  #${c.index} 行${c.line} label=${c.label ?? '(无)'} 术语重合 ${c.overlap == null ? '-' : `${Math.round(c.overlap * 100)}%`}`),
+            ...(value.findings ?? []).map(f => `  ${f.severity === 'medium' ? '⚠' : '·'} 行${f.line} [${f.id}] ${f.detail} → ${f.fix}`),
+            value.note,
+          ])
+        }
+        return text([
         value.error !== undefined && value.error !== '' ? `CAPTION ${String(value.status).toUpperCase()}: ${value.error}` : '',
         (value.error === undefined || value.error === '') ? [
           `CAPTION ${String(value.status).toUpperCase()} · ${value.action} · ${value.kind} · ${value.source ?? '(inline)'}`,
@@ -3267,7 +3564,8 @@ function captionTool(config, ctx, llm) {
           value.warning ? `⚠ ${value.warning}` : '',
           value.hint ? `→ ${value.hint}` : '',
         ].filter(Boolean).join('\n') : '',
-      ]),
+        ])
+      }
     },
     async execute(args, exec) {
       const kind = args?.kind === 'table' ? 'table' : 'figure'
@@ -3279,6 +3577,11 @@ function captionTool(config, ctx, llm) {
         return { ...base, status: 'error', ok: false, error: loaded.error, findings: [], stats: {} }
       }
       const raw = loaded.raw ?? ''
+
+      if (args?.action === 'echo') {
+        const out = captionRefEcho(raw, { minOverlap: args?.minOverlap })
+        return { ...base, action: 'echo', status: 'ok', ok: out.verdict === 'pass', ...out }
+      }
 
       if (args?.action !== 'draft') {
         const one = String(args?.caption ?? args?.text ?? '')
@@ -3379,35 +3682,42 @@ function captionTool(config, ctx, llm) {
 function bibTool(config, ctx) {
   return {
     name: 'polish_bib',
-    description: 'BibTeX 文献库体检：零 token、纯本地、只读。解析 .bib 后按 biblint（Kingsford-Group）的 check/dups 规则确定性检查——重复键、按条目类型缺必填字段、同条目内字段重复、条目括号未闭合、year 非四位整数、页码单连字符、页码倒置、author 里写 et al、$ 奇偶不配对、@string 重名、标题重复（忽略大小写/标点/虚词）；可选传 tex/texFile 做交叉检查：正文 \\cite 了但库里没有（missing_entry）、库里没人引用（unused_entry）。只报告不改文件，按 fail > warn > info 给结论，FAIL 的条目必须修完才能编译。',
+    description: 'BibTeX 文献库体检：零 token、纯本地、只读（联网核验除外，需显式开启）。action=check 按 biblint 规则做确定性检查——重复键、缺必填字段、字段重复、括号未闭合、year 非四位整数、页码单连字符/倒置、author 写 et al、$ 奇偶不配对、@string 重名、标题重复，并可交叉核对正文 \\cite 键。action=context 把每个 \\cite 所在句的主题词与条目标题/关键词比对，零重合提示"可能挂错文献"。action=density 按章节统计每千词引用数，单段堆 ≥6 个引用键或引言/讨论段零引用时告警。action=freshness 给出近五年占比与最早/最新/中位年份——只报告分布，不凭年份断言缺经典。action=claims 把强断言词（与 polish_lint 同一词表）映射到邻近 cite，输出覆盖矩阵与缺口清单。action=crosscheck 做 DOI/arXiv/卷期页离线互校：DOI 格式、arXiv 编号与年份一致性、卷期页组合合理性、URL 与 DOI 冲突。action=verify 接 Crossref/Semantic Scholar 在线核对标题/作者/年份（需网络授权；无网或全部失败时自动降级为 crosscheck 的离线检查）。除 verify 外全部零 token，只报告不改文件。',
     parameters: {
+      action: { type: 'string', enum: ['check', 'context', 'density', 'freshness', 'claims', 'crosscheck', 'verify'], description: 'check（默认）biblint 规则体检；context 引用语境匹配；density 引用密度分布；freshness 年份分布；claims 主张—引文覆盖矩阵；crosscheck 标识符离线互校；verify 在线元数据核验（需网络）。' },
       file: { type: 'string', description: 'Path to the .bib file, relative to the working directory.' },
       text: { type: 'string', description: 'Inline .bib source instead of a file.' },
-      tex: { type: 'string', description: 'Inline manuscript source, to cross-check \\cite keys against the database.' },
+      tex: { type: 'string', description: 'Inline manuscript source, to cross-check \\cite keys and to host the sentences for context/density/claims.' },
       texFile: { type: 'string', description: 'Manuscript path for the same cross-check (wins over nothing; tex is used if both are given).' },
       limit: { type: 'integer', description: 'Max findings returned; default 80.' },
+      minSentenceTopics: { type: 'integer', description: 'action=context：句子主题词低于此数不判定（默认 5，下限 3）。' },
+      pileUp: { type: 'integer', description: 'action=density：单段引用键上限（默认 6）。' },
+      minWords: { type: 'integer', description: 'action=density：章节零引用告警的最少词数（默认 120）。' },
+      window: { type: 'integer', description: 'action=claims：引用可在其后多少句内出现（默认 1）。' },
+      nowYear: { type: 'integer', description: 'Override the current year for freshness/crosscheck (tests). Defaults to the system year.' },
+      verify: { type: 'boolean', description: 'action=verify must set this true to touch the network; otherwise the call degrades to offline crosscheck.' },
+      provider: { type: 'string', enum: ['crossref', 's2'], description: 'Metadata provider for action=verify; default crossref.' },
+      timeoutMs: { type: 'integer', description: 'Per-request timeout for action=verify; default 9000.' },
+      maxVerify: { type: 'integer', description: 'Max entries verified online per call; default 10.' },
+      mailto: { type: 'string', description: 'Contact e-mail for Crossref polite pool; optional.' },
     },
     output: {
       schema: {
         type: 'object', additionalProperties: false,
         properties: {
           ok: { type: 'boolean' },
+          action: { type: 'string' },
           verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
           source: { type: 'string' },
           format: { type: 'string' },
           stats: { type: 'object', additionalProperties: true },
-          findings: { type: 'array', items: {
-            type: 'object', additionalProperties: false,
-            properties: {
-              id: { type: 'string' },
-              severity: { type: 'string', enum: ['fail', 'warn', 'info'] },
-              line: { type: 'integer' },
-              key: { type: 'string' },
-              field: { type: 'string' },
-              message: { type: 'string' },
-              fix: { type: 'string' },
-            },
-          } },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          matrix: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          gaps: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          checked: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          online: { type: 'boolean' },
+          degraded: { type: 'boolean' },
+          reason: { type: 'string' },
           omitted: { type: 'integer' },
           todos: { type: 'array', items: { type: 'string' } },
           note: { type: 'string' },
@@ -3415,11 +3725,67 @@ function bibTool(config, ctx) {
         },
       },
       render: (_args, v) => {
-        if (v.error !== undefined && v.error !== '') return text([`BIB: ${v.error}`])
+        if (v.error !== undefined && v.error !== '') return text([`BIB ${v.action ?? 'check'}: ${v.error}`])
         const st = v.stats ?? {}
-        const f = st.findings ?? {}
         const badge = { pass: '✓ PASS', warn: '⚠ WARN', fail: '‼ FAIL' }[v.verdict] ?? v.verdict
-        const mark = { fail: '‼', warn: '⚠', info: '·' }
+        const mark = { high: '‼', medium: '⚠', fail: '‼', warn: '⚠', low: '·', info: '·' }
+        if (v.action === 'context') {
+          return text([
+            `${badge} — 引用语境匹配 · ${v.source ?? ''}`,
+            `引用键 ${st.cites ?? 0} · 核对 ${st.checked ?? 0} · 零重合 ${st.flagged ?? 0}（多键引用跳过 ${st.multiKeySkipped ?? 0}）`,
+            ...(v.findings ?? []).slice(0, 15).map(x => `  ⚠ 行${x.line} [${x.key}] ${x.message}`),
+            (v.findings ?? []).length > 15 ? `… 另有 ${(v.findings).length - 15} 条` : '',
+            v.note,
+          ])
+        }
+        if (v.action === 'density') {
+          const rows = st.rows ?? []
+          return text([
+            `${badge} — 引用密度分布 · ${v.source ?? ''}`,
+            `全文 ${st.words ?? 0} 词 / ${st.cites ?? 0} 处引用（${st.per1k ?? 0}/千词）`,
+            ...rows.slice(0, 12).map(row => `  行${row.line ?? '?'} ${clipText(row.section, 30)}：${row.words} 词 ${row.cites} 引（${row.per1k}/千词）`),
+            rows.length > 12 ? `… 另有 ${rows.length - 12} 节` : '',
+            ...(v.findings ?? []).slice(0, 15).map(x => `  ⚠ 行${x.line} [${x.id}] ${x.message}`),
+            v.note,
+          ])
+        }
+        if (v.action === 'freshness') {
+          const b = Object.entries(st.buckets ?? {}).map(([range, n]) => `${range}:${n}`).join(' ')
+          return text([
+            `${badge} — 年份分布 · ${v.source ?? ''}`,
+            `近五年占比 ${Math.round((st.recent5Ratio ?? 0) * 100)}%（${st.recent5 ?? 0}/${st.withYear ?? 0}）· 最早 ${st.earliest ?? '—'} · 最新 ${st.latest ?? '—'} · 中位 ${st.median ?? '—'} · 缺年份 ${st.missingYear ?? 0}`,
+            b !== '' ? `分布（五年一段）：${b}` : '',
+            v.note,
+          ])
+        }
+        if (v.action === 'claims') {
+          return text([
+            `${badge} — 主张—引文覆盖 · ${v.source ?? ''}`,
+            `强主张 ${st.claims ?? 0} 条 · 有引用 ${st.covered ?? 0} · 缺口 ${st.uncovered ?? 0}（覆盖率 ${Math.round((st.coverageRatio ?? 1) * 100)}%）`,
+            ...(v.matrix ?? []).slice(0, 14).map(row => `  行${row.line} ${row.covered ? '✓' : '✗'} 「${(row.claims ?? []).join('/')}」${(row.cites ?? []).length > 0 ? ` ← ${row.cites.join(', ')}` : '（无邻近 cite）'} | ${clipText(row.excerpt, 70)}`),
+            (v.matrix ?? []).length > 14 ? `… 另有 ${v.matrix.length - 14} 行` : '',
+            v.note,
+          ])
+        }
+        if (v.action === 'crosscheck' || (v.action === 'verify' && v.degraded === true)) {
+          return text([
+            `${badge} — 标识符互校${v.degraded ? '（已降级为离线）' : ''} · ${v.source ?? ''}`,
+            v.degraded === true ? `原因：${v.reason ?? ''}` : '',
+            `条目 ${st.entries ?? 0} · 疑点 ${st.flagged ?? 0}`,
+            ...(v.findings ?? []).slice(0, 20).map(x => `  ${mark[x.severity] ?? '·'} 行${x.line} [${x.key ?? ''}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
+            (v.findings ?? []).length > 20 ? `… 另有 ${(v.findings).length - 20} 条` : '',
+            v.note,
+          ])
+        }
+        if (v.action === 'verify') {
+          return text([
+            `${badge} — 在线元数据核验（${st.provider === 's2' ? 'Semantic Scholar' : 'Crossref'}）· ${v.source ?? ''}`,
+            `核对 ${st.verified ?? 0}/${st.candidates ?? 0} · 疑点 ${st.mismatches ?? 0} · 网络失败 ${st.networkErrors ?? 0} · 无 DOI 跳过 ${st.skippedNoDoi ?? 0}`,
+            ...(v.findings ?? []).slice(0, 15).map(x => `  ⚠ [${x.key ?? ''}] ${x.message}`),
+            v.note,
+          ])
+        }
+        const f = st.findings ?? {}
         return text([
           `${badge} — BibTeX 体检 · ${v.source ?? ''}`,
           `条目 ${st.entries ?? 0} · 字段 ${st.fields ?? 0} · 重复键 ${st.duplicateKeys ?? 0} · 缺必填 ${st.missingRequired ?? 0} · 未被引用 ${st.unused ?? 0} · 缺条目 ${st.missingCites ?? 0}`,
@@ -3432,19 +3798,44 @@ function bibTool(config, ctx) {
       },
     },
     async execute(args, exec) {
+      const action = String(args?.action ?? 'check')
       const loaded = await loadSource(ctx, args, exec, 'BIB')
       if (loaded.error !== undefined) {
-        return { ok: false, verdict: 'pass', source: String(args?.file ?? '(inline)'), format: 'bib', stats: {}, findings: [], todos: [], note: '', error: loaded.error }
+        return { ok: false, action, verdict: 'pass', source: String(args?.file ?? '(inline)'), format: 'bib', stats: {}, findings: [], todos: [], note: '', error: loaded.error }
       }
       let tex = String(args?.tex ?? '')
       if (tex.trim().length === 0 && typeof args?.texFile === 'string' && args.texFile !== '') {
         const other = await loadSource(ctx, { file: args.texFile }, exec, 'BIB')
         if (other.error === undefined) tex = other.raw
       }
+      const common = { source: loaded.source || '(inline)', format: 'bib', error: '' }
+      if (action === 'context') return { ...matchCiteContext(tex, loaded.raw, { minSentenceTopics: args?.minSentenceTopics, limit: args?.limit }), action, ...common }
+      if (action === 'density') return { ...citeDensity(tex, { pileUp: args?.pileUp, minWords: args?.minWords, limit: args?.limit }), action, ...common }
+      if (action === 'freshness') return { ...bibFreshness(loaded.raw, { nowYear: args?.nowYear, limit: args?.limit }), action, ...common }
+      if (action === 'claims') return { ...claimCoverage(tex, { window: args?.window, limit: args?.limit }), action, ...common }
+      if (action === 'crosscheck') return { ...crossCheckIds(loaded.raw, { nowYear: args?.nowYear, limit: args?.limit }), action, ...common }
+      if (action === 'verify') {
+        const out = await verifyMetadata(loaded.raw, {
+          verify: args?.verify === true,
+          provider: args?.provider,
+          timeoutMs: args?.timeoutMs,
+          maxVerify: args?.maxVerify,
+          mailto: args?.mailto,
+          nowYear: args?.nowYear,
+          limit: args?.limit,
+        })
+        return { ...out, action, ...common }
+      }
       const out = checkBib(loaded.raw, { tex, limit: args?.limit ?? 80 })
-      return { ...out, source: loaded.source || '(inline)', format: 'bib', error: '' }
+      return { ...out, action: 'check', ...common }
     },
   }
+}
+
+/** Clip for tool render (bibTool lives below the generic clip helpers). */
+function clipText(value, size = 60) {
+  const t = String(value ?? '').replace(/\s+/g, ' ').trim()
+  return t.length > size ? `${t.slice(0, size)}…` : t
 }
 
 /**
@@ -3521,14 +3912,18 @@ function grammarTool(config, ctx) {
 function englishTool(config, ctx) {
   return {
     name: 'polish_english',
-    description: '英文学术写作教练：零 token、纯本地、只读、只给建议。assess 检查段落与章节层面——段内连续同词开头、句长过于均匀、名词化密度、缩写首次出现缺全称、段落主题漂移、Methods/Results 时态一致性（图表与当下事实的现在时除外）、相邻段落衔接，并按检测到的 IMRaD 章节（abstract/introduction/methods/results/discussion/conclusion）核对必备写作 move（背景、缺口、目标、方法、结果、局限等）；plan 返回该章节应写的 move 清单与英文起句模板；sections 列出可用章节。score 0-100 与 todos 全为 advisory，不阻断交付，也不改原文。',
+    description: '英文学术写作教练：零 token、纯本地、只读、只给建议。assess 检查段落与章节层面——段内连续同词开头、句长过于均匀、名词化密度、缩写首次出现缺全称、段落主题漂移、Methods/Results 时态一致性（图表与当下事实的现在时除外）、相邻段落衔接，并按检测到的 IMRaD 章节（abstract/introduction/methods/results/discussion/conclusion）核对必备写作 move（背景、缺口、目标、方法、结果、局限等）；abstract 对摘要做专项体检（词数区间、具体数值、背景/方法/结果/结论四段配比、时态约定）；citation 检查引用句断言强度/时态/文献类型匹配（综述文献不得写成实证证据，类型来自 referenceTypes 或 bib）；voice 按 IMRaD 分段统计被动占比（方法段容忍、讨论/结论段过多被动改主动）；plan 返回该章节应写的 move 清单与英文起句模板；sections 列出可用章节。score 0-100 与 todos 全为 advisory，不阻断交付，也不改原文。',
     parameters: {
-      action: { type: 'string', enum: ['assess', 'plan', 'sections'], description: 'assess（默认）评估稿件；plan 取章节 move 清单；sections 列可用章节。' },
+      action: { type: 'string', enum: ['assess', 'plan', 'sections', 'abstract', 'citation', 'voice'], description: 'assess（默认）评估稿件；abstract 摘要专项体检；citation 引用句措辞；voice 分章节语态分布；plan 取章节 move 清单；sections 列可用章节。' },
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
       section: { type: 'string', description: 'Override section detection (abstract/introduction/methods/results/discussion/conclusion).' },
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
       limit: { type: 'integer', description: 'Max hotspots returned; default 20.' },
+      minWords: { type: 'integer', description: 'Abstract word-count lower bound for action=abstract; default 150.' },
+      maxWords: { type: 'integer', description: 'Abstract word-count upper bound for action=abstract; default 250.' },
+      referenceTypes: { type: 'object', additionalProperties: { type: 'string' }, description: 'For action=citation: citation key → type (review/empirical/...). Overrides bib inference.' },
+      bib: { type: 'string', description: 'For action=citation: BibTeX source to infer reference types from when referenceTypes is absent.' },
     },
     output: {
       schema: {
@@ -3536,8 +3931,9 @@ function englishTool(config, ctx) {
         properties: {
           ok: { type: 'boolean' },
           action: { type: 'string' },
-          verdict: { type: 'string', enum: ['pass', 'warn'] },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
           score: { type: 'integer' },
+          omitted: { type: 'integer' },
           section: { type: 'string' },
           hotspots: { type: 'array', items: {
             type: 'object', additionalProperties: false,
@@ -3550,6 +3946,20 @@ function englishTool(config, ctx) {
               excerpt: { type: 'string' },
             },
           } },
+          findings: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              kind: { type: 'string' },
+              severity: { type: 'string', enum: ['low', 'medium', 'high', 'warn'] },
+              line: { type: 'integer' },
+              detail: { type: 'string' },
+              fix: { type: 'string' },
+              excerpt: { type: 'string' },
+            },
+          } },
+          cited: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          voiceSections: { type: 'array', items: { type: 'object', additionalProperties: true } },
           stats: { type: 'object', additionalProperties: true },
           todos: { type: 'array', items: { type: 'string' } },
           note: { type: 'string' },
@@ -3577,6 +3987,37 @@ function englishTool(config, ctx) {
             v.note,
           ])
         }
+        if (v.action === 'voice') {
+          const rows = v.voiceSections ?? []
+          const mark = { high: '✗', medium: '⚠', low: '·' }
+          return text([
+            `${v.verdict === 'pass' ? '✓ PASS' : '⚠ WARN'} — 分章节语态分布 · ${v.source ?? ''}`,
+            ...rows.map(row => `  ${row.over ? '⚠' : '✓'} ${row.heading} [${row.section}]：${row.passiveSentences}/${row.sentences} 句含被动 ${Math.round(row.share * 100)}%（参考线 ${Math.round(row.comfort * 100)}%）`),
+            ...(v.findings ?? []).map(row => `  ${mark[row.severity] ?? '·'} 行${row.line} ${row.detail} → ${row.fix}`),
+            v.note,
+          ])
+        }
+        if (v.action === 'citation') {
+          const s = v.stats ?? {}
+          const mark = { high: '✗', medium: '⚠', low: '·' }
+          return text([
+            `${v.verdict === 'pass' ? '✓ PASS' : v.verdict === 'fail' ? '✗ FAIL' : '⚠ WARN'} — 引用句措辞 · ${v.source ?? ''}`,
+            `引用句 ${s.citationSentences ?? 0} · 引用 ${s.citations ?? 0} · 综述文献被引 ${s.reviewCitations ?? 0} · 强断言 ${s.strongClaims ?? 0}`,
+            ...(v.findings ?? []).map(row => `  ${mark[row.severity] ?? '·'} 行${row.line} [${row.kind ?? row.id}] ${row.detail} → ${row.fix}`),
+            v.note,
+          ])
+        }
+        if (v.action === 'abstract') {
+          const s = v.stats ?? {}
+          const share = key => `${key} ${Math.round((s.moveShares?.[key] ?? 0) * 100)}%`
+          return text([
+            `${v.verdict === 'pass' ? '✓ PASS' : '⚠ WARN'} — 摘要专项体检 · ${v.source ?? ''} · ${v.score ?? 100}/100`,
+            `词数 ${s.words ?? 0}（建议 ${s.minWords ?? 150}–${s.maxWords ?? 250}）· 具体数值 ${(s.numbers ?? []).length} 处 · 句 ${s.sentences ?? 0}`,
+            `四段配比：${share('background')} / ${share('method')} / ${share('result')} / ${share('conclusion')}${share('other')}`,
+            ...(v.findings ?? []).map(row => `  ${row.severity === 'warn' ? '⚠' : '·'} 行${row.line} [${row.id}] ${row.detail} → ${row.fix}`),
+            v.note,
+          ])
+        }
         const badge = { pass: '✓ PASS', warn: '⚠ WARN' }[v.verdict] ?? v.verdict
         return text([
           `${badge} — 英文写作体检 · ${v.source ?? ''} · ${v.section ?? '未识别章节'} · ${v.score ?? 100}/100`,
@@ -3601,6 +4042,27 @@ function englishTool(config, ctx) {
       const loaded = await loadSource(ctx, args, exec, 'ENGLISH')
       if (loaded.error !== undefined) {
         return { ok: false, action, verdict: 'pass', score: 100, hotspots: [], stats: {}, todos: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      if (action === 'abstract') {
+        const report = inspectAbstract(loaded.raw, {
+          format: loaded.format ?? 'txt',
+          minWords: args?.minWords,
+          maxWords: args?.maxWords,
+        })
+        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+      }
+      if (action === 'voice') {
+        const report = sectionVoice(loaded.raw, { format: loaded.format ?? 'txt' })
+        const { sections: _rows, ...rest } = report
+        return { ...rest, voiceSections: _rows, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+      }
+      if (action === 'citation') {
+        let types = args?.referenceTypes
+        if ((types === undefined || types === null || Object.keys(types).length === 0) && typeof args?.bib === 'string' && args.bib !== '') {
+          types = inferReferenceTypes(args.bib)
+        }
+        const report = inspectCitations(loaded.raw, { format: loaded.format ?? 'txt', referenceTypes: types ?? {} })
+        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
       }
       const out = assessEnglish(loaded.raw, {
         format: loaded.format ?? 'txt',
@@ -3713,6 +4175,418 @@ function preflightTool(config, ctx) {
 }
 
 /**
+ * Read the project's `.polishrc.json` (if any) and merge it under the workspace
+ * guard-rules, so a detector call knows this project's thresholds and house word
+ * lists without anyone editing the plugin. Explicit call arguments still win —
+ * this only fills the gaps.
+ * @param {object} ctx - Cordis host context.
+ * @param {object} exec - tool execution scope.
+ * @returns {Promise<{ merged: object|null, found: boolean, path: string, warnings: object[], ignoredKeys: string[], error: string }>} resolved project configuration.
+ */
+async function projectConfig(ctx, exec) {
+  const where = await workspaceOf(ctx, exec)
+  if (where.error !== undefined) return { merged: null, found: false, path: '', warnings: [], ignoredKeys: [], error: where.error }
+  const found = await findRc(where.cwd)
+  const parsed = found.found ? parseRc(found.raw) : { value: null, error: '' }
+  const normalized = parsed.value ? normalizeRc(parsed.value) : { config: null, ignoredKeys: [], warnings: [] }
+  let rules = null
+  try {
+    rules = (await loadRules(where.cwd))?.rules ?? null
+  } catch {
+    rules = null
+  }
+  const merged = mergeRc({
+    ...(normalized.config ? { rc: { ...normalized, path: found.path } } : {}),
+    ...(rules ? { rules } : {}),
+  })
+  return {
+    merged: normalized.config || rules ? merged : null,
+    found: found.found,
+    path: found.path,
+    warnings: [...(merged.warnings ?? []), ...(parsed.error ? [{ key: '.polishrc', reason: parsed.error }] : [])],
+    ignoredKeys: normalized.ignoredKeys,
+    error: '',
+  }
+}
+
+/**
+ * One-pass report: every zero-token probe flattened into one ranked work queue.
+ */
+function reportTool(config, ctx) {
+  return {
+    name: 'polish_report',
+    description: '论文一键总体检（纯本地零 token，只读）：一次跑完 lint / refs / math / template / caption / bib / grammar / rubric / trace / gpt / humanize / english / scan，再加跨段落模板（polish_discourse）与图表数字核对（polish_figmatch）。与 polish_preflight 的区别是它按【单条问题】归约——所有发现统一成 severity=high→medium→low→info 的排序列表，再按「同一原因」聚成修复批次，每批标注代价（instant 可机械修 / manual 需判断 / rewrite 需改写 / evidence 需补事实）与应该调用哪个现成工具，输出「先修什么、后修什么、用什么修」的工作队列。阻断判定与 preflight 一致（只看 lint FAIL / refs 高危 / bib FAIL），不会因为启发式分数就说不许投。传 bibFile 才会跑文献库探针，传 checks 可只跑子集。原文绝不修改；write=true 时另存 .dsh-paper-polish/report-<时间>.md。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', description: 'Override format detection (tex/typ/md/txt).' },
+      template: { type: 'string', description: 'Rubric/template profile used by the template and rubric probes; default cumcm.' },
+      bib: { type: 'string', description: 'Inline BibTeX source.' },
+      bibFile: { type: 'string', description: 'Path to a .bib file, enabling the bib probe.' },
+      checks: { type: 'array', items: { type: 'string' }, description: 'Subset of probes to run; omit for all of them.' },
+      limit: { type: 'integer', description: 'Max findings passed to each probe; default 400.' },
+      write: { type: 'boolean', description: 'Save the Markdown report next to the manuscript.' },
+      markdown: { type: 'boolean', description: 'Include the Markdown text in the result; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          score: { type: 'integer' },
+          findings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          fixOrder: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          bySeverity: { type: 'object', additionalProperties: true },
+          probes: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          stats: { type: 'object', additionalProperties: true },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          markdown: { type: 'string' },
+          path: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`REPORT: ${v.error}`])
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN', fail: '‼ FAIL' }[v.verdict] ?? v.verdict
+        const b = v.bySeverity ?? {}
+        return text([
+          `${badge} — 总体检 ${v.score}/100 · ${v.source ?? ''}`,
+          `问题 ${v.stats?.findings ?? 0} 条（high ${b.high ?? 0} / medium ${b.medium ?? 0} / low ${b.low ?? 0} / info ${b.info ?? 0}）· 探针 ${v.stats?.probes ?? 0}（pass ${v.stats?.pass ?? 0} / warn ${v.stats?.warn ?? 0} / fail ${v.stats?.fail ?? 0}）`,
+          ...(v.fixOrder ?? []).slice(0, 10).map(row => `  ${row.batch}. [${row.label}${row.lines.length ? ` L${row.lines.slice(0, 3).join(',')}` : ''}] ${row.rule} ×${row.count}（${row.severity}/${row.cost}）→ ${row.tool}`),
+          (v.fixOrder ?? []).length > 10 ? `… 另有 ${v.fixOrder.length - 10} 批` : '',
+          v.path ? `报告已写入 ${v.path}` : '',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'REPORT')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'pass', score: 0, findings: [], fixOrder: [], bySeverity: {}, probes: [], stats: {}, note: '', source: String(args?.file ?? '(inline)'), format: 'txt', path: '', error: loaded.error }
+      }
+      const format = loaded.format ?? 'tex'
+      const rc = await projectConfig(ctx, exec)
+      const eff = rc.merged?.effective ?? {}
+      const discourseLimits = {
+        ...(Number.isFinite(eff.limits?.closerShare) ? { closerShare: eff.limits.closerShare } : {}),
+        ...(Number.isFinite(eff.limits?.transitionShare) ? { transitionShare: eff.limits.transitionShare } : {}),
+        ...(Number.isFinite(eff.limits?.openerShare) ? { openerShare: eff.limits.openerShare } : {}),
+        ...(Number.isFinite(eff.limits?.rhythmCv) ? { rhythmCv: eff.limits.rhythmCv } : {}),
+        ...(Number.isFinite(eff.limits?.loopOverlap) ? { loopOverlap: eff.limits.loopOverlap } : {}),
+        ...(Number.isFinite(eff.limits?.minParagraphs) ? { minParagraphs: eff.limits.minParagraphs } : {}),
+      }
+      let bib = String(args?.bib ?? '')
+      if (bib.trim().length === 0 && typeof args?.bibFile === 'string' && args.bibFile !== '') {
+        const other = await loadSource(ctx, { file: args.bibFile }, exec, 'REPORT')
+        if (other.error === undefined) bib = other.raw
+      }
+      const extras = {}
+      try {
+        extras.discourse = scanDiscourse(loaded.raw, { format, limits: discourseLimits })
+      } catch {
+        // an unavailable cross-paragraph scan simply leaves that probe out
+      }
+      try {
+        extras.figmatch = checkFigureNumbers(loaded.raw, { format })
+      } catch {
+        // same: figure reconciliation needs floats, many excerpts have none
+      }
+      const out = runReport(loaded.raw, {
+        format,
+        template: args?.template ?? 'cumcm',
+        bib,
+        checks: Array.isArray(args?.checks) ? args.checks.filter(x => typeof x === 'string') : undefined,
+        limit: args?.limit ?? 400,
+        extras,
+      })
+      const markdown = renderSummaryReport(out, loaded.source || '(inline)')
+      let path = ''
+      if (args?.write === true) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.error === undefined) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+          const target = `.dsh-paper-polish/report-${stamp}.md`
+          const written = await writeText(join(where.cwd, target), markdown)
+          if (written.ok) path = target
+          else return { ...out, source: loaded.source || '(inline)', format, markdown, path: '', error: `报告写入失败：${written.error}` }
+        }
+      }
+      return { ...out, source: loaded.source || '(inline)', format, ...(args?.markdown === false ? {} : { markdown }), path, error: '' }
+    },
+  }
+}
+
+/**
+ * Cross-paragraph template scanner.
+ */
+function discourseTool(config, ctx) {
+  return {
+    name: 'polish_discourse',
+    description: '跨段落 AI 痕迹检测（零 token、纯本地、只读）：单段探针看不见的分布模式——连续多段同一收尾句式（closer-monotony）、每段都以同一个转折词开头（transition-spam）、段内节奏过于均匀（uniform-paragraphs/uniform-length）、多段同一句式起头（opening-monotony）、相邻段近乎同义重写（loop-paraphrase）。所有判定一律用「占比 + 最小段数」双条件，段数不足会把结论降级为 low 并写进 limitations，绝不因为两段落重复就判整篇模板化。公式、\\cite、代码在签名计算前屏蔽，避免结构骨架被符号污染。loop-paraphrase 只表述冗余，不构成任何抄袭判断。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', description: 'Override format detection (tex/typ/md/txt).' },
+      closerShare: { type: 'number', description: 'Share of paragraphs sharing a closer before it is flagged; default 0.45.' },
+      transitionShare: { type: 'number', description: 'Share of paragraphs opening with one bridge word; default 0.5.' },
+      rhythmCv: { type: 'number', description: 'Below this coefficient of variation the rhythm is uniform; default 0.22.' },
+      minParagraphs: { type: 'integer', description: 'Minimum paragraphs for a distribution claim; default 4.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['clean', 'mixed', 'templated'] },
+          score: { type: 'integer' },
+          stats: { type: 'object', additionalProperties: true },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          todos: { type: 'array', items: { type: 'string' } },
+          limitations: { type: 'array', items: { type: 'string' } },
+          coverage: { type: 'object', additionalProperties: true },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`DISCOURSE: ${v.error}`])
+        const BADGE = { clean: '✓ 未见跨段模板', mixed: '⚠ 部分模板化', templated: '‼ 明显模板化' }
+        return text([
+          `${BADGE[v.verdict] ?? v.verdict} · 跨段结构 ${v.score}/100 · ${v.stats?.paragraphs ?? 0} 段 · ${v.source ?? ''}`,
+          ...(v.rows ?? []).slice(0, 12).map(row => `  ${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} [${row.rule}] ${row.message}${row.fix ? ` → ${row.fix}` : ''}`),
+          (v.rows ?? []).length > 12 ? `… 另有 ${v.rows.length - 12} 处` : '',
+          ...(v.limitations ?? []).map(note => `※ ${note}`),
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'DISCOURSE')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'clean', score: 0, stats: {}, rows: [], todos: [], limitations: [], coverage: {}, note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      const rc = await projectConfig(ctx, exec)
+      const eff = rc.merged?.effective ?? {}
+      const out = scanDiscourse(loaded.raw, {
+        format: loaded.format ?? 'tex',
+        limits: {
+          ...(Number.isFinite(eff.limits?.closerShare) ? { closerShare: eff.limits.closerShare } : {}),
+          ...(Number.isFinite(eff.limits?.transitionShare) ? { transitionShare: eff.limits.transitionShare } : {}),
+          ...(Number.isFinite(eff.limits?.openerShare) ? { openerShare: eff.limits.openerShare } : {}),
+          ...(Number.isFinite(eff.limits?.rhythmCv) ? { rhythmCv: eff.limits.rhythmCv } : {}),
+          ...(Number.isFinite(eff.limits?.loopOverlap) ? { loopOverlap: eff.limits.loopOverlap } : {}),
+          ...(Number.isFinite(eff.limits?.minParagraphs) ? { minParagraphs: eff.limits.minParagraphs } : {}),
+          ...(positiveNumber(args?.closerShare) ? { closerShare: args.closerShare } : {}),
+          ...(positiveNumber(args?.transitionShare) ? { transitionShare: args.transitionShare } : {}),
+          ...(positiveNumber(args?.rhythmCv) ? { rhythmCv: args.rhythmCv } : {}),
+          ...(positiveNumber(args?.minParagraphs) ? { minParagraphs: args.minParagraphs } : {}),
+        },
+      })
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', error: '' }
+    },
+  }
+}
+
+/**
+ * Body-claim versus figure/table number reconciliation.
+ */
+function figmatchTool(config, ctx) {
+  return {
+    name: 'polish_figmatch',
+    description: '正文数字与图表数字一致性核对（零 token、纯本地、只读）：抽出每个 figure/table 的题注与表体数值，再抽出正文里引用了它并给出数字的句子，逐条比对，报出六类问题——absent（正文给了具体数值但图表里一个数都没有）、drift（正文 40% 而表里 35%）、ambiguity（0.4 倍 / 40% / 40 个百分点数值相同但语义不同）、unit（单位不同族且数值不对应）、direction（正文称下降而表内首末值递增）、unmatched/dangling（无法唯一配对 / 引用了源里不存在的图表）。判定极度保守：只有能确定配对才判冲突，一对多一律 unmatched 交人工，宁可漏判也不编造冲突；\\cite 键、年份、章节号、$公式$ 内的数字全部排除。图片像素里的数值不可见，这类边界写进 limitations。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      format: { type: 'string', description: 'Override format detection (tex/typ/md/txt).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['clean', 'warn', 'risk'] },
+          stats: { type: 'object', additionalProperties: true },
+          artifacts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          rows: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          todos: { type: 'array', items: { type: 'string' } },
+          limitations: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`FIGMATCH: ${v.error}`])
+        const s = v.stats ?? {}
+        const badge = { clean: '✓ 一致', warn: '⚠ 待核', risk: '‼ 冲突' }[v.verdict] ?? v.verdict
+        return text([
+          `${badge} — 图表数字核对 · ${v.source ?? ''}`,
+          `图 ${s.figures ?? 0} · 表 ${s.tables ?? 0} · 带数字的引用句 ${s.claims ?? 0} · 可配对 ${s.compared ?? 0}（一致 ${s.matched ?? 0}）`,
+          `冲突 ${s.conflicts ?? 0} · 表述歧义 ${s.ambiguities ?? 0} · 无法判定 ${s.unknown ?? 0}${s.omitted ? ` · 截断 ${s.omitted}` : ''}`,
+          ...(v.rows ?? []).slice(0, 12).map(row => `  ${row.severity === 'high' ? '‼' : row.severity === 'medium' ? '⚠' : '·'} [${row.rule}] ${row.key} 行${row.bodyLine ?? row.line ?? 0} ${row.message}${row.fix ? ` → ${row.fix}` : ''}`),
+          ...(v.limitations ?? []).map(note => `※ ${note}`),
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'FIGMATCH')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'clean', stats: {}, artifacts: [], rows: [], todos: [], limitations: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      const out = checkFigureNumbers(loaded.raw, { format: loaded.format ?? 'tex' })
+      const { error: _drop, ...rest } = out
+      return { ...rest, todos: figmatchTodos(out), source: loaded.source || '(inline)', format: loaded.format ?? 'tex', error: String(out.error ?? '') }
+    },
+  }
+}
+
+/**
+ * Persistent author-voice profile: sample the writer, learn their decisions.
+ */
+function voiceTool(config, ctx) {
+  return {
+    name: 'polish_voice',
+    description: '作者声音画像（按项目持久化）：把 lib/voice 的指纹从「每次现算」变成越用越准的个人画像。action=show 读当前画像；action=refresh 采样若干份作者自己的稿件（files 或 sampleText）合并成 baseline；action=record 上报一次逐条采纳/否决决定（patchId/kind/tell/adopted/original/replacement），同一个 patchId 只记一次；action=derive 从 baseline + 决策账本推出习惯短句（样本不足时只给 low 置信，不硬编偏好），并可拿到注入云端改写提示词的契约文本；action=reset 清空。画像写在工作区 .dsh-paper-polish/voice.json，损坏时先备份再重建，绝不静默覆盖用户数据。polish_humanize 与 polish_rewrite 会自动读这份画像并把「离本人多远」带进结果。',
+    parameters: {
+      action: { type: 'string', enum: ['show', 'refresh', 'record', 'derive', 'reset'], description: 'What to do; default show.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'action=refresh: author manuscripts (workspace-relative) to sample.' },
+      sampleText: { type: 'string', description: 'action=refresh: one inline sample instead of files.' },
+      patchId: { type: 'string', description: 'action=record: stable id of the patch row.' },
+      kind: { type: 'string', description: 'action=record: edit class (diction/throat-clearing/emdash/…).' },
+      tell: { type: 'string', description: 'action=record: GPT tell id when known.' },
+      adopted: { type: 'boolean', description: 'action=record: true when the author kept the edit.' },
+      original: { type: 'string', description: 'action=record: text before the edit.' },
+      replacement: { type: 'string', description: 'action=record: text after the edit.' },
+      persist: { type: 'boolean', description: 'action=derive: write habits back; default true.' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          action: { type: 'string' },
+          exists: { type: 'boolean' },
+          samples: { type: 'integer' },
+          sentences: { type: 'integer' },
+          decisions: { type: 'integer' },
+          confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+          habits: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          learned: { type: 'object', additionalProperties: true },
+          baseline: { type: 'object', additionalProperties: true },
+          sources: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          prompt: { type: 'string' },
+          recorded: { type: 'boolean' },
+          reason: { type: 'string' },
+          added: { type: 'integer' },
+          skipped: { type: 'integer' },
+          removed: { type: 'integer' },
+          path: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`VOICE(${v.action}): ${v.error}`])
+        return text([
+          `声音画像 · ${v.action} · ${v.exists ? '已建立' : '尚无画像'}`,
+          `样本 ${v.samples ?? 0} 份 / ${v.sentences ?? 0} 句 · 逐条决定 ${v.decisions ?? 0} 次 · 置信 ${v.confidence ?? 'low'}`,
+          ...(v.habits ?? []).slice(0, 10).map(row => `  · ${row.text}${row.confidence === 'low' ? '（低置信）' : ''}`),
+          v.reason ? `→ ${v.reason}` : '',
+          v.path ? `落盘：${v.path}` : '',
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const action = String(args?.action ?? 'show')
+      const where = await workspaceOf(ctx, exec)
+      if (where.error !== undefined) {
+        return { ok: false, action, exists: false, samples: 0, sentences: 0, decisions: 0, confidence: 'low', habits: [], learned: {}, baseline: {}, sources: [], prompt: '', recorded: false, reason: '', added: 0, skipped: 0, removed: 0, path: '', error: where.error }
+      }
+      const cwd = where.cwd
+      const fail = (error, extra = {}) => ({ ok: false, action, exists: false, samples: 0, sentences: 0, decisions: 0, confidence: 'low', habits: [], learned: {}, baseline: {}, sources: [], prompt: '', recorded: false, reason: '', added: 0, skipped: 0, removed: 0, path: '', error, ...extra })
+      if (action === 'refresh') {
+        const list = Array.isArray(args?.files) ? args.files.filter(x => typeof x === 'string' && x !== '') : []
+        const samples = []
+        for (const rel of list.slice(0, 12)) {
+          const one = await loadSource(ctx, { file: rel }, exec, 'VOICE')
+          if (one.error === undefined) samples.push({ label: rel, text: one.raw })
+        }
+        if (typeof args?.sampleText === 'string' && args.sampleText.trim() !== '') samples.push({ label: '(inline)', text: args.sampleText })
+        if (samples.length === 0) return fail('没有可采样的文本：传 files 或 sampleText')
+        const out = await refreshBaseline(cwd, samples, { replace: args?.replace === true })
+        const profile = out.profile ?? {}
+        return {
+          ok: out.ok, action, exists: true, samples: profile.samples ?? 0,
+          sentences: profile.baseline?.sentences ?? 0, decisions: profile.learned?.decisions ?? 0,
+          confidence: (profile.baseline?.sentences ?? 0) >= 24 ? 'medium' : 'low',
+          habits: profile.habits ?? [], learned: profile.learned ?? {}, baseline: profile.baseline ?? {},
+          sources: profile.sources ?? [], prompt: voicePromptBlock(profile),
+          recorded: false, reason: '', added: out.added, skipped: out.skipped, removed: 0,
+          path: out.path ?? '', error: out.error ?? '',
+        }
+      }
+      if (action === 'record') {
+        const out = await recordDecision(cwd, {
+          patchId: String(args?.patchId ?? ''),
+          kind: String(args?.kind ?? 'edit'),
+          ...(args?.tell ? { tell: String(args.tell) } : {}),
+          adopted: args?.adopted === true,
+          original: String(args?.original ?? ''),
+          replacement: String(args?.replacement ?? ''),
+        })
+        const stored = await loadProfile(cwd)
+        return {
+          ok: out.ok, action, exists: true, samples: stored.profile.samples ?? 0,
+          sentences: stored.profile.baseline?.sentences ?? 0, decisions: stored.profile.learned?.decisions ?? 0,
+          confidence: 'low', habits: stored.profile.habits ?? [], learned: out.learned ?? stored.profile.learned ?? {},
+          baseline: stored.profile.baseline ?? {}, sources: stored.profile.sources ?? [],
+          prompt: voicePromptBlock(stored.profile), recorded: out.recorded === true,
+          reason: out.reason ?? '', added: 0, skipped: 0, removed: 0, path: out.path ?? '', error: out.error ?? '',
+        }
+      }
+      if (action === 'derive') {
+        const out = await deriveHabits(cwd, { persist: args?.persist !== false })
+        const stored = await loadProfile(cwd)
+        return {
+          ok: out.ok, action, exists: true, samples: stored.profile.samples ?? 0,
+          sentences: stored.profile.baseline?.sentences ?? 0, decisions: stored.profile.learned?.decisions ?? 0,
+          confidence: out.confidence ?? 'low', habits: out.habits ?? [], learned: stored.profile.learned ?? {},
+          baseline: stored.profile.baseline ?? {}, sources: stored.profile.sources ?? [],
+          prompt: voicePromptBlock({ ...stored.profile, habits: out.habits ?? [] }),
+          recorded: false, reason: '', added: out.added ?? 0, skipped: 0, removed: out.removed ?? 0,
+          path: out.path ?? '', error: out.error ?? '',
+        }
+      }
+      if (action === 'reset') {
+        const out = await resetProfile(cwd)
+        return { ...fail(out.error ?? '', { ok: out.ok, path: out.path ?? '' }) }
+      }
+      const stored = await loadProfile(cwd)
+      const profile = stored.profile
+      return {
+        ok: true, action, exists: stored.exists === true, samples: profile.samples ?? 0,
+        sentences: profile.baseline?.sentences ?? 0, decisions: profile.learned?.decisions ?? 0,
+        confidence: (profile.habits ?? []).some(row => row.confidence === 'high') ? 'high' : (profile.baseline?.sentences ?? 0) >= 24 ? 'medium' : 'low',
+        habits: profile.habits ?? [], learned: profile.learned ?? {}, baseline: profile.baseline ?? {},
+        sources: profile.sources ?? [], prompt: voicePromptBlock(profile),
+        recorded: false, reason: '', added: 0, skipped: 0, removed: 0, path: '', error: stored.error ?? '',
+      }
+    },
+  }
+}
+
+/** A finite number greater than zero. */
+function positiveNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+/**
  * Register tools, the always-on loop section, and the on-demand skill.
  * @param {object} ctx - Cordis host context.
  * @param {object} [config] - bundle row config (the patch layer wins over defaults).
@@ -3748,6 +4622,10 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
   ctx.effect(() => ctx.tools.register(withSanitize(grammarTool(cfg, ctx))), 'paper-polish: polish_grammar tool')
   ctx.effect(() => ctx.tools.register(withSanitize(preflightTool(cfg, ctx))), 'paper-polish: polish_preflight tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(reportTool(cfg, ctx))), 'paper-polish: polish_report tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(discourseTool(cfg, ctx))), 'paper-polish: polish_discourse tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(figmatchTool(cfg, ctx))), 'paper-polish: polish_figmatch tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(voiceTool(cfg, ctx))), 'paper-polish: polish_voice tool')
   ctx.effect(() => ctx.tools.register(withSanitize(englishTool(cfg, ctx))), 'paper-polish: polish_english tool')
 
   if (cfg.guidance) {

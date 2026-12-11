@@ -1,0 +1,13 @@
+{
+  "id": "gpt-zh-plain-not-english",
+  "kind": "false-positive",
+  "probe": "gpt",
+  "rule": "tricolon",
+  "format": "txt",
+  "family": "gpt-register",
+  "input": "实验在三个数据集上进行，准确率为 91.4%，比基线高 5.6 个百分点 [12]。两个数据集没有显著变化，原因可能是基线已接近上限。",
+  "expected": { "finds": false, "mustNotInclude": ["emdash", "tricolon", "not_only", "participle_tail", "abstract_subject", "testament", "realm", "plays_role"] },
+  "why": "英文营销 tell 不得判中文段落：中文里没有破折号插入语与 A, B, and C 排比，硬套只会把正常中文稿打成 GPT。",
+  "addedIn": "v1.28",
+  "source": "test/gpt.mjs「English rules do NOT misjudge a Chinese passage」"
+}

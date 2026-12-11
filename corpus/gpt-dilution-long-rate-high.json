@@ -1,0 +1,13 @@
+{
+  "id": "gpt-dilution-long-rate-high",
+  "kind": "false-negative",
+  "probe": "gpt",
+  "rule": "academic_rate_high",
+  "format": "txt",
+  "family": "gpt-dilution-long",
+  "input": "Site 1 recorded 30 ms latency over 120 frames and the error bar stayed under 2 ms. Site 2 recorded 31 ms latency over 121 frames and the error bar stayed under 2 ms. Site 3 recorded 32 ms latency over 122 frames and the error bar stayed under 2 ms. Site 4 recorded 33 ms latency over 123 frames and the error bar stayed under 2 ms. Site 5 recorded 34 ms latency over 124 frames and the error bar stayed under 2 ms. Site 6 recorded 35 ms latency over 125 frames and the error bar stayed under 2 ms. Site 7 recorded 36 ms latency over 126 frames and the error bar stayed under 2 ms. Site 8 recorded 37 ms latency over 127 frames and the error bar stayed under 2 ms. Site 9 recorded 38 ms latency over 128 frames and the error bar stayed under 2 ms. Site 1 recorded 39 ms latency over 129 frames and the error bar stayed under 2 ms. Site 2 recorded 40 ms latency over 130 frames and the error bar stayed under 2 ms. Site 3 recorded 41 ms latency over 131 frames and the error bar stayed under 2 ms. Site 4 recorded 42 ms latency over 132 frames and the error bar stayed under 2 ms. Site 5 recorded 43 ms latency over 133 frames and the error bar stayed under 2 ms. Site 6 recorded 44 ms latency over 134 frames and the error bar stayed under 2 ms. Site 7 recorded 45 ms latency over 135 frames and the error bar stayed under 2 ms. Site 8 recorded 46 ms latency over 136 frames and the error bar stayed under 2 ms. Site 9 recorded 47 ms latency over 137 frames and the error bar stayed under 2 ms. Site 1 recorded 48 ms latency over 138 frames and the error bar stayed under 2 ms. Site 2 recorded 49 ms latency over 139 frames and the error bar stayed under 2 ms. Site 3 recorded 50 ms latency over 140 frames and the error bar stayed under 2 ms. Site 4 recorded 51 ms latency over 141 frames and the error bar stayed under 2 ms. Site 5 recorded 52 ms latency over 142 frames and the error bar stayed under 2 ms. Site 6 recorded 53 ms latency over 143 frames and the error bar stayed under 2 ms. The concentration is estimated rather than assumed. That narrowing is not measurement; it is the prior asserting near-equality. We report the conditional distribution and never a vote count. The quantiles are prior dependent, not identified bounds. Compatibility is 100% by construction.",
+  "expected": { "finds": true, "includeIds": ["academic_cluster"] },
+  "why": "句尾单位缩写（ms.）让分句器把整段读成极少数长句，此时仍必须靠共现判定抓出 GPT 学术腔，不得因句数统计失真而放过。",
+  "addedIn": "v1.28",
+  "source": "lib/text.js ABBREVIATIONS 含 ms/min 导致句点不切分 + lib/gpt.js cluster 条件（实测 sentences=4 仍 cluster=true）"
+}

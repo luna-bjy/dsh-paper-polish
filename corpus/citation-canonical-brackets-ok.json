@@ -1,0 +1,13 @@
+{
+  "id": "citation-canonical-brackets-ok",
+  "kind": "false-positive",
+  "probe": "lint",
+  "rule": "citation_spacing",
+  "format": "tex",
+  "family": "citation-number",
+  "input": "Prior models [12] and [12,13] report gains, and the range [4-6] covers the settings we did not test.",
+  "expected": { "finds": false, "mustNotInclude": ["citation_spacing", "citation_glue"] },
+  "why": "[12]、[12,13] 与区间 [4-6] 都是规范写法，标记内没有多余空格，不该被引用格式规则误伤。",
+  "addedIn": "v1.28",
+  "source": "lib/lint.js CITE_SPACED 注释「ignore the canonical [12] and [12,13] with no space and ranges 1-3」"
+}

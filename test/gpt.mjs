@@ -7,8 +7,9 @@
  * that contract and guard the safe-edit planner against the masked-offset trap.
  */
 
-import { gptSignature, gptPrescribe, planSafeEdits, safeEditCount, GPT_SYNTAX, GPT_SAFE_REDUNDANCIES, GPT_SAFE_FRAMERS, GPT_TELL_SUMMARY, GPT_CHAT, GPT_ACADEMIC } from '../lib/gpt.js'
+import { gptSignature, gptPrescribe, gptParagraphSignature, planSafeEdits, safeEditCount, deGpt, rewriteChanges, GPT_SYNTAX, GPT_SAFE_REDUNDANCIES, GPT_SAFE_FRAMERS, GPT_TELL_SUMMARY, GPT_TELL_IDS, GPT_CHAT, GPT_ACADEMIC, GPT_PARAGRAPH, GPT_ZH, GPT_ZH_IDS } from '../lib/gpt.js'
 import { readability } from '../lib/text.js'
+import { applyPatches, invertPatches, diffPatches, locatePatch } from '../lib/patch.js'
 
 let passed = 0
 let failed = 0
@@ -127,6 +128,154 @@ ok('chat: strawman argue detected', idsC.has('strawman_argue'))
 ok('chat leakage scores high (near-proof tells)', sigC.score >= 50 && sigC.verdict === 'high', `${sigC.score} ${sigC.verdict}`)
 ok('chat smoking flag set', sigC.families.chat.smoking === true)
 ok('human prose has no chat-family hits', gptSignature(HUMAN).families.chat.hits === 0)
+
+// ------------------------------------------- paragraph-level templates
+// Three look-alike blocks, each generalize→turn→elevate, each closing on an
+// uplift clause. Sentence-level tells can be near-zero while the block mould
+// is unmistakable — this is the whole point of the paragraph family.
+const TEMPLATE_PARAS = [
+  'In general, machine learning methods have been widely adopted in recent years across many scientific disciplines.',
+  'However, the practical deployment of these approaches remains limited by data scarcity and computational cost.',
+  'Therefore, this work paves the way for a more efficient and accessible framework for future research.',
+  '',
+  'In general, prior studies have explored a variety of techniques for this problem over the past decade.',
+  'However, most of these techniques rely on manual feature engineering that does not generalize well.',
+  'Thus, a unified approach is needed to address these limitations and unlock new possibilities in the field.',
+  '',
+  'In general, the broader implications of such systems are significant and far-reaching for society.',
+  'Yet, the current understanding of their behavior remains incomplete in several important respects.',
+  'In conclusion, our findings highlight the need for continued investigation in this rapidly evolving area.',
+].join('\n')
+
+// Plain academic prose: the three blocks happen to have three sentences each,
+// which is why equal size alone must NOT trip “three paragraphs alike”.
+const PLAIN_PARAS = [
+  'We trained a logistic regression on 412 student records collected during the spring term.',
+  'The model reached 74.8% accuracy, with the largest gains on problem sets students had already failed twice.',
+  'Two courses showed no measurable change; the baseline was already near the task ceiling there.',
+  '',
+  'Feedback arrived too late to use mid-semester, so we moved scoring to a weekly cadence.',
+  'This cut the reporting lag from 19 days to 4 days and let teachers intervene in time.',
+  'Attention also shifted: students opened reports more often when they arrived before the next assignment.',
+  '',
+  'All protocols were approved by the ethics board, and participation was voluntary and anonymous.',
+  'We report accuracy and calibration; vote-level details are not identifiable under our design.',
+  'Replication scripts and splits are available in the repository with the same seed we used.',
+].join('\n')
+
+const paraT = gptParagraphSignature(TEMPLATE_PARAS)
+const paraP = gptParagraphSignature(PLAIN_PARAS)
+const paraIds = new Set(paraT.signals.map(s => s.id))
+ok('paragraph signature is lossless', JSON.stringify(JSON.parse(JSON.stringify(paraT))) === JSON.stringify(paraT))
+ok('template paragraph hits all three families', paraT.signals.length === 3 && ['para_parallel', 'para_uplift', 'para_general_turn'].every(id => paraIds.has(id)), [...paraIds].join(','))
+ok('template paragraph scores high', paraT.score >= 52 && paraT.verdict === 'high', `${paraT.score} ${paraT.verdict}`)
+ok('paragraph rows cite the originating block and line', paraT.rows.every(r => r.paragraph >= 1 && r.line >= 1 && r.tells.length >= 1))
+ok('plain paragraphs of equal size are released', paraP.score === 0 && paraP.signals.length === 0, `${paraP.score} ${paraP.signals.map(s => s.id)}`)
+ok('plain paragraphs have no uplift or tri-move', paraP.stats.uplift === 0 && paraP.stats.triMove === 0)
+ok('single paragraph yields clean paragraph signature', gptParagraphSignature(GPT).score === 0)
+
+const sigTemplate = gptSignature(TEMPLATE_PARAS)
+const sigPlain = gptSignature(PLAIN_PARAS)
+ok('gptSignature carries a paragraph family', sigTemplate.families?.paragraph?.constructs === 3, JSON.stringify(sigTemplate.families?.paragraph))
+ok('paragraph score raises the aggregate but does not dominate', sigTemplate.score > sigPlain.score && sigTemplate.families.paragraph.score <= 100,
+  `${sigTemplate.score} vs ${sigPlain.score}`)
+const paraPresc = gptPrescribe(TEMPLATE_PARAS)
+ok('paragraph tells are prescribed with a stable id', ['para_parallel', 'para_uplift', 'para_general_turn'].every(id => paraPresc.items.some(i => i.id === id)),
+  JSON.stringify(paraPresc.items.map(i => i.id)))
+ok('paragraph ids are all in GPT_TELL_SUMMARY', GPT_PARAGRAPH.every(t => GPT_TELL_SUMMARY.some(s => s.id === t.id && s.family === 'paragraph')))
+
+// ------------------------------------------- auditable changelogs
+const CHANGE_SRC = 'The model — trained on 40k samples — reached 88.1% accuracy. It is important to note that the result is robust. Each and every run used the same seed.'
+const fixed = deGpt(CHANGE_SRC)
+ok('deGpt returns an auditable changes[]', Array.isArray(fixed.changes) && fixed.changes.length >= 3, `changes=${fixed.changes.length}`)
+ok('each deGpt row has original sentence, revised sentence, tell id and reason', fixed.changes.every(row =>
+  typeof row.from === 'string' && row.from.length > 3 && typeof row.to === 'string' && row.to.length > 3 && typeof row.why === 'string' && row.why.length > 2),
+  JSON.stringify(fixed.changes.slice(0, 2)))
+ok('every deGpt tell id resolves in GPT_TELL_SUMMARY', fixed.changes.every(row => GPT_TELL_IDS.has(row.id)), JSON.stringify(fixed.changes.map(row => row.id)))
+ok('deGpt cites the em-dash, tautology and framing tells', ['emdash', 'redundancy', 'stock_shell'].every(id => fixed.changes.some(row => row.id === id)), JSON.stringify(fixed.changes.map(row => row.id)))
+ok('a safe edit never lands in the skipped changelog', fixed.changes.every(row => !row.reason), JSON.stringify(fixed.changes.map(row => row.reason)))
+
+const rc = rewriteChanges(CHANGE_SRC, fixed.text)
+ok('rewriteChanges emits aligned sentence pairs', rc.length >= 2 && rc.every(row => typeof row.from === 'string' && typeof row.to === 'string'), JSON.stringify(rc))
+ok('rewriteChanges ids are all registered', rc.every(row => GPT_TELL_IDS.has(row.id)), JSON.stringify(rc.map(row => row.id)))
+const rcTemplate = rewriteChanges(PLAIN_PARAS, TEMPLATE_PARAS)
+ok('rewriteChanges cites the paragraph template it introduced', rcTemplate.some(row => row.id.startsWith('para_')), JSON.stringify(rcTemplate.map(row => row.id)))
+ok('rewriteChanges returns nothing when the text is unchanged', rewriteChanges(CHANGE_SRC, CHANGE_SRC).length === 0)
+
+// ------------------------------------------- Chinese AI-voice family (lang: zh)
+const ZH_AI = '值得注意的是，该方法不仅提高了效率，更能增强参与度。通过赋能业务闭环打造新势能，从理论到实践均表现优异。总而言之，该研究具有重要意义。'
+const ZH_PLAIN = '实验在三个数据集上进行，准确率为 91.4%，比基线高 5.6 个百分点 [12]。两个数据集没有显著变化，原因可能是基线已接近上限。'
+const sigZ = gptSignature(ZH_AI)
+const sigZPlain = gptSignature(ZH_PLAIN)
+const idsZ = new Set(sigZ.signals.map(s => s.id))
+ok('Chinese passage detected as zh', sigZ.lang === 'zh' && sigZPlain.lang === 'zh', `${sigZ.lang}/${sigZPlain.lang}`)
+ok('zh family scores Chinese AI prose separately', sigZ.families.zh.hits >= 4 && sigZ.families.zh.score >= 20 && sigZ.score >= 30,
+  JSON.stringify(sigZ.families))
+ok('all four requested Chinese tells fire', ['zh_noteworthy', 'zh_bujin_geng', 'zh_buzzword', 'zh_zongjie'].every(id => idsZ.has(id)), [...idsZ].join(','))
+ok('plain Chinese prose is not flagged by Chinese rules', sigZPlain.families.zh.hits === 0 && sigZPlain.score <= 12, JSON.stringify(sigZPlain.families))
+ok('English rules do NOT misjudge a Chinese passage', sigZ.families.marketing.hits === 0 && sigZ.families.academic.hits === 0 && sigZ.families.chat.hits === 0, JSON.stringify(sigZ.families))
+ok('Chinese rules do NOT fire on an English GPT passage', gptSignature(GPT).families.zh.hits === 0 && gptSignature(REAL).families.zh.hits === 0)
+ok('every zh tell is a zh-family lang:zh tell in the summary', GPT_ZH.every(t => t.lang === 'zh' && t.family === 'zh' && GPT_ZH_IDS.has(t.id)) && [...GPT_ZH_IDS].every(id => GPT_TELL_SUMMARY.some(t => t.id === id && t.family === 'zh')))
+const zPresc = gptPrescribe(ZH_AI)
+ok('Chinese tells are prescribed with zh ids and zh summary', zPresc.items.some(i => GPT_ZH_IDS.has(i.id)) && /中文 AI 腔/.test(zPresc.summary), zPresc.summary)
+lossless(gptSignature(ZH_AI), 'zh signature')
+
+// ------------------------------------------- structured patches & per-row adoption
+const PATCH_SRC = 'The model — trained on 40k samples — reached 88.1% accuracy. It is important to note that the result is robust. Each and every run used the same seed.'
+const patched = deGpt(PATCH_SRC)
+ok('deGpt emits structured patches', Array.isArray(patched.patches) && patched.patches.length >= 3, JSON.stringify(patched.patches))
+ok('every patch carries offset / original / replacement', patched.patches.every(p =>
+  Number.isInteger(p.offset) && p.offset >= 0 && typeof p.original === 'string' && typeof p.replacement === 'string'
+  && PATCH_SRC.slice(p.offset, p.offset + p.original.length) === p.original), JSON.stringify(patched.patches.slice(0, 2)))
+ok('patch ids are stable and unique', new Set(patched.patches.map(p => p.id)).size === patched.patches.length)
+const appliedAll = applyPatches(PATCH_SRC, patched.patches)
+ok('applying all patches reconstructs the repaired text exactly', appliedAll.text === patched.text && appliedAll.applied.length === patched.patches.length,
+  JSON.stringify(appliedAll.skipped))
+const rolledBack = applyPatches(patched.text, invertPatches(patched.patches))
+ok('rollback patches restore the original byte-for-byte', rolledBack.text === PATCH_SRC, JSON.stringify(rolledBack.skipped))
+const oneId = patched.patches[0].id
+const one = applyPatches(PATCH_SRC, patched.patches, { accept: [oneId] })
+ok('single-row adoption changes only that row', one.applied.length === 1 && one.text !== PATCH_SRC && one.text !== patched.text, JSON.stringify(one))
+const rejected = applyPatches(PATCH_SRC, patched.patches, { reject: [oneId] })
+const rejectedSpan = patched.patches[0]
+ok('rejecting a row leaves its original span in place',
+  rejected.applied.length === patched.patches.length - 1
+  && rejected.text.slice(rejectedSpan.offset, rejectedSpan.offset + rejectedSpan.original.length) === rejectedSpan.original,
+  JSON.stringify(rejected.applied.map(r => r.id)))
+ok('patches conserve numbers and citations on round trip',
+  JSON.stringify(JSON.parse(JSON.stringify(appliedAll))) === JSON.stringify(appliedAll)
+  && appliedAll.text.includes('40k') && appliedAll.text.includes('88.1%')
+  && rolledBack.text.includes('40k') && rolledBack.text.includes('88.1%'))
+ok('diffPatches reports equality for identical text', diffPatches(PATCH_SRC, PATCH_SRC).equal === true && diffPatches(PATCH_SRC, PATCH_SRC).patches.length === 0)
+ok('a stale patch is reported skipped, never misapplied', (() => {
+  const stale = applyPatches('completely different text', patched.patches)
+  return stale.skipped.length > 0 && stale.applied.length === 0
+})())
+ok('a drifted offset is relocated when the span is unique', (() => {
+  const anchor = 'reached 88.1% accuracy'
+  const base = PATCH_SRC.indexOf(anchor)
+  const moved = applyPatches(PATCH_SRC, [{ id: 'd1', offset: base + 5, original: anchor, replacement: 'hit 88.1% accuracy' }])
+  return moved.applied.length === 1 && moved.applied[0].relocated === true
+    && moved.applied[0].offset === base && moved.text.includes('hit 88.1% accuracy')
+}), JSON.stringify(applyPatches(PATCH_SRC, [{ id: 'd1', offset: PATCH_SRC.indexOf('reached 88.1% accuracy') + 5, original: 'reached 88.1% accuracy', replacement: 'x' }])))
+ok('an ambiguous relocation is refused, not guessed', (() => {
+  const amb = applyPatches(PATCH_SRC, [{ id: 'a1', offset: 60, original: 'e', replacement: 'x' }])
+  return amb.applied.length === 0 && amb.skipped[0]?.reason === 'original-ambiguous'
+}), JSON.stringify(applyPatches(PATCH_SRC, [{ id: 'a1', offset: 60, original: 'e', replacement: 'x' }])))
+ok('an empty original is a pure insertion at the recorded offset', (() => {
+  const ins = applyPatches(PATCH_SRC, [{ id: 'e1', offset: 3, original: '', replacement: 'X ' }])
+  return ins.applied.length === 1 && ins.text === `${PATCH_SRC.slice(0, 3)}X ${PATCH_SRC.slice(3)}`
+})(), JSON.stringify(applyPatches(PATCH_SRC, [{ id: 'e1', offset: 3, original: '', replacement: 'X ' }])))
+ok('locatePatch reports exact, moved and absent positions', (() => {
+  const at = PATCH_SRC.indexOf('robust')
+  const exact = locatePatch(PATCH_SRC, 'robust', at)
+  const moved = locatePatch(PATCH_SRC, 'robust', at + 9)
+  const absent = locatePatch(PATCH_SRC, 'robust', 0)
+  return exact.relocated === false && exact.offset === at
+    && moved.relocated === true && moved.offset === at
+    && absent === null
+})())
+lossless(patched.patches, 'structured patches')
 
 // ------------------------------------------- readability battery
 const read = readability(HUMAN.split('. ').map((x, i, a) => ({ text: i < a.length - 1 ? x + '.' : x, kind: 'sentence' })))
