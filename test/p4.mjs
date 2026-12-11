@@ -99,7 +99,7 @@ const data = collectAudit({
   refs: { verdict: 'warn', stats: { labels: 2, referenced: 0, figures: 1, tables: 1, captions: 1, bibitems: 2, cited: 0, high: 1 }, findings: [{ severity: 'high', where: '行 22', kind: 'equation_gap', target: '式(3)', detail: '虚引' }] },
   trace: { score: 42, verdict: 'medium', stats: { sentences: 30, risky: 4, lengthCV: 0.31 }, hotspots: [{ line: 7, risk: 60, flags: ['cliche'], text: '综上所述' }] },
   rubric: { template: 'cumcm', templateLabel: '国赛', score: 50, stats: { requiredMissing: 2 }, missing: [{ label: '灵敏度分析', required: true }], todos: ['【必补】灵敏度分析'] },
-  preflight: { verdict: 'warn', score: 88, blockers: [], advisories: ['template'], checks: [{ id: 'template', status: 'warn', blocking: false, summary: '缺章 8' }], todo: ['[章节结构] 缺章 8'] },
+  preflight: { verdict: 'warn', score: 88, blockers: [], advisories: ['template'], checks: [{ id: 'template', status: 'warn', blocking: false, summary: '缺章 8' }], stats: { reused: 6 }, todo: ['[章节结构] 缺章 8'] },
   artifacts: ['paper.polished.tex'],
 })
 
@@ -123,6 +123,7 @@ ok('boilerplate examples are carried through', data.humanize.examples[0].text ==
 ok('scanner findings are split by severity', data.scanners.math.high.length === 1 && data.scanners.refs.high === 1)
 ok('todos merge caller, rubric and preflight items', data.todos.includes('【必补】灵敏度分析') && data.todos.includes('[章节结构] 缺章 8'), JSON.stringify(data.todos))
 ok('preflight verdict and readiness reach the board', data.scanners.preflight.verdict === 'warn' && data.scanners.preflight.score === 88 && data.stats.preflightVerdict === 'warn' && data.stats.preflightScore === 88, JSON.stringify(data.stats))
+ok('reused scanner count reaches the board', data.stats.preflightReused === 6, JSON.stringify(data.stats))
 ok('warnings name the actionable blockers',
   data.warnings.some(line => line.includes('术语表')) && data.warnings.some(line => line.includes('待重写')),
   JSON.stringify(data.warnings))

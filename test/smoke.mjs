@@ -599,6 +599,7 @@ await record('dashboard api answers the plugin panel', async () => {
   assert.ok(measured.data.scanners.math.formulas >= 0 && Number.isFinite(Date.parse(measured.data.generatedAt)))
   assert.ok(['未检查', 'pass', 'warn', 'fail'].includes(measured.data.scanners.preflight.verdict), JSON.stringify(measured.data.scanners.preflight))
   assert.ok(Number.isFinite(measured.data.stats.preflightScore) && Array.isArray(measured.data.scanners.preflight.blocking), JSON.stringify(measured.data.stats))
+  assert.ok(measured.data.stats.preflightReused >= 5, `panel must reuse already-measured gates: ${JSON.stringify(measured.data.stats)}`)
   const withBoard = JSON.parse((await call('GET', '/paper-polish/api/dashboard')).body)
   assert.ok(withBoard.report && Number.isInteger(withBoard.report.data.tokens.calls), JSON.stringify(withBoard.report).slice(0, 160))
   assert.ok(withBoard.report.data.scanners.preflight !== undefined, JSON.stringify(withBoard.report.data.scanners).slice(0, 160))

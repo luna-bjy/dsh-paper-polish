@@ -1203,7 +1203,7 @@ function pipelineTool(config, ctx, llm) {
             if (snap.ok) out.snapshot = snap.row.id
             // Delivery gate: lint the polished copy that was just written, so the run reports
             // whether the result is submission-clean, not just how many paragraphs were rewritten.
-            const lr = lintText(body, { format: out.format ?? 'tex' })
+            const lr = lintText(body, { format: out.format ?? 'tex', limit: 10 })
             out.lint = {
               verdict: lr.verdict,
               lang: lr.lang,
@@ -1217,7 +1217,11 @@ function pipelineTool(config, ctx, llm) {
               gptScore: lr.stats.gptScore,
               todos: lr.todos.slice(0, 8),
             }
-            const pf = runPreflight(body, { format: out.format ?? 'tex', template: args?.template ?? config.preset })
+            const pf = runPreflight(body, {
+              format: out.format ?? 'tex',
+              template: args?.template ?? config.preset,
+              precomputed: { lint: lr },
+            })
             out.preflight = {
               verdict: pf.verdict,
               score: pf.score,
@@ -2794,10 +2798,18 @@ async function collectRoundAudit(cwd, config, options = {}) {
   const scan = runScans && loaded.raw.length > 0
   const math = scan ? inspectMath(loaded.raw, { format: loaded.format }) : undefined
   const refsResult = scan ? checkRefs(loaded.raw, { format: loaded.format, files: await listWorkspaceFiles(cwd) }) : undefined
-  const trace = scan ? traceScore(loaded.raw, {}) : undefined
-  const lint = scan ? lintText(loaded.raw, { format: loaded.format }) : undefined
-  const preflight = scan ? runPreflight(loaded.raw, { format: loaded.format, template: options.template ?? config.preset }) : undefined
+  const trace = scan ? traceScore(loaded.raw, { format: loaded.format }) : undefined
+  const lint = scan ? lintText(loaded.raw, { format: loaded.format, limit: 10 }) : undefined
+  const templateCheck = scan ? checkTemplate(loaded.raw, { template: options.template ?? config.preset, format: loaded.format }) : undefined
+  const grammarCheck = scan ? checkGrammar(loaded.raw, { limit: 10 }) : undefined
   const rubric = scan ? auditRubric(loaded.raw, { template: options.template, format: loaded.format, mathReport: math }) : undefined
+  // The board already measured every gate except template/grammar; hand those
+  // results to preflight instead of scanning the same manuscript twice.
+  const preflight = scan ? runPreflight(loaded.raw, {
+    format: loaded.format,
+    template: options.template ?? config.preset,
+    precomputed: { lint, refs: refsResult, math, template: templateCheck, rubric, trace, grammar: grammarCheck },
+  }) : undefined
   // Human-voice measurement is local and deterministic, so the board and the report can
   // carry it without spending a token.
   const voice = scan ? assess(loaded.raw, {}) : undefined

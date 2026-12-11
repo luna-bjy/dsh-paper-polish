@@ -7,6 +7,8 @@
  */
 
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from '../lib/preflight.js'
+import { lintText } from '../lib/lint.js'
+import { checkGrammar } from '../lib/grammar.js'
 
 let passed = 0
 let failed = 0
@@ -80,6 +82,18 @@ ok('verdict is one of pass/warn/fail', ['pass', 'warn', 'fail'].includes(all.ver
 ok('empty source does not throw', runPreflight('', { checks: ['lint', 'refs', 'math'] }).verdict !== undefined)
 ok('unknown check ids are ignored', runPreflight(CLEAN, { format: 'txt', checks: ['nope'] }).checks.length === 0)
 lossless(all, 'all')
+
+/* ------------------------------------------------------------ reuse path */
+const reusedLint = lintText(BAD_TEX, { format: 'tex', limit: 10 })
+const fromCache = runPreflight(CLEAN, { format: 'txt', checks: ['lint'], precomputed: { lint: reusedLint } })
+ok('precomputed result wins over a fresh scan', fromCache.verdict === 'fail' && fromCache.blockers.includes('lint'), `${fromCache.verdict} :: ${JSON.stringify(fromCache.checks)}`)
+ok('reused scans are counted', fromCache.stats.reused === 1, JSON.stringify(fromCache.stats))
+const partial = runPreflight(GRAMMAR_BAD, {
+  format: 'txt', checks: ['lint', 'grammar'],
+  precomputed: { lint: lintText(CLEAN, { format: 'txt', limit: 10 }) },
+})
+ok('unchecked gates still run fresh', partial.checks.length === 2 && partial.advisories.includes('grammar') && partial.stats.reused === 1, JSON.stringify(partial.stats))
+lossless(fromCache, 'reused preflight')
 
 /* -------------------------------------------------------------- markdown */
 const md = renderPreflight(all, 'paper.tex')
