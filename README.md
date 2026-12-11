@@ -483,6 +483,20 @@ v1.20 把 preflight 接进面板后发现一个浪费：面板每 3 秒重测时
 - 全量 15 套件 **663 断言全绿**
 
 
+### 共享行索引，扫掉其余同类瓶颈（v1.24.0）
+
+v1.23 只修了 `math.js` 的行号计算；更大稿基准显示同一模式还藏在 `formula.js`（每个公式分段都数一次换行）和 `refs.js`（每条引用都数一次换行）。把行索引抽成 `lib/lines.js` 一次建好、二分查询，三处共用：
+
+| 38.2 万字符密稿（1600 段、1600 个公式、1600 处断链） | 修前 | 修后 |
+|---|---|---|
+| `checkRefs` | 848ms | 6ms |
+| `inspectMath` | 2613ms | 60ms |
+| `auditRubric`（含公式分段） | 892ms | 53ms |
+| `runPreflight` 全跑 | 4555ms | 360ms |
+
+行号语义不变（换行符归前一行，下一行首字符归后一行）。`test/math.mjs` 扩到 11 断言，新增公式分段与 refs 的时间预算和精确行号；全量 15 套件 **667 断言全绿**。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
@@ -498,7 +512,7 @@ v1.20 把 preflight 接进面板后发现一个浪费：面板每 3 秒重测时
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
-- `node test/math.mjs` → 7 passed（数学扫描回归：断链与未定义符号的行号准确、无显式行索引时 `collectDefinitions` 仍可用、JSON 无损、15.7 万字符稿 2 秒预算内完成且 findings 有上限——钉住 81 秒→46ms 的行索引修复）
+- `node test/math.mjs` → 11 passed（数学/行索引回归：断链与未定义符号的行号准确、无显式行索引时 `collectDefinitions` 仍可用、JSON 无损、20 万字符稿 2 秒预算内完成且 findings 有上限；公式分段与 refs 的时间预算和精确行号——钉住 81 秒→46ms、refs 848ms→4ms 的共享行索引修复）
 - `node test/preflight.mjs` → 40 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；非阻断 FAIL 与阻断 FAIL 在 Markdown 中分别标注；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；复用已测结果时以传入结果为准、未覆盖项仍实跑、复用数可计；JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 - 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
