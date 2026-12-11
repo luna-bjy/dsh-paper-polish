@@ -125,11 +125,14 @@ ok('hardcoded ref aggregates EN and ZH', struct.findings.some(f => f.id === 'har
 ok('structure findings keep line numbers', struct.findings.filter(f => ['section_title_case', 'level_skip', 'absolute_path'].includes(f.id)).every(f => f.line > 0))
 lossless(struct, 'struct')
 
+const LONG = Array(12).fill('This paragraph explains the method, its assumptions, and the evidence behind every choice in enough detail.').join(' ')
 const STRUCT_CLEAN = [
   '\\section{Introduction}',
-  'This paper studies retrieval.',
+  LONG,
   '\\subsection{Related Work}',
-  'Prior work~\\cite{smith2020} reports gains.',
+  `${LONG} Prior work~\\cite{smith2020} reports gains.`,
+  '\\subsection{Contributions}',
+  LONG,
   '\\begin{figure}',
   '\\caption{A pipeline that ends with a period.}',
   '\\includegraphics{fig/pipeline.pdf}',
@@ -139,9 +142,48 @@ const STRUCT_CLEAN = [
 ].join('\n')
 const structClean = lintText(STRUCT_CLEAN, { format: 'tex' })
 const STRUCT_IDS = ['section_title_case', 'section_title_punct', 'level_skip', 'stacked_heading', 'cite_space_before',
-  'cite_space_after', 'caption_period', 'absolute_path', 'hardcoded_ref', 'hard_pagebreak']
+  'cite_space_after', 'caption_period', 'absolute_path', 'hardcoded_ref', 'hard_pagebreak', 'lone_subsection', 'section_short']
 ok('well-formed structure stays quiet', !STRUCT_IDS.some(id => ids(structClean).has(id)), JSON.stringify(structClean.findings.map(f => f.id)))
 ok('structure checks are tex-only', !ids(lintText(STRUCT, { format: 'md' })).has('section_title_case'))
+
+// ---------------------------------------------------------------- 6c. structure depth + prose style
+const STRUCT2 = [
+  '\\section{Introduction}',
+  LONG,
+  '\\subsection{Only Child}',
+  'One paragraph only.',
+  '\\section{Method}',
+  LONG,
+].join('\n')
+const struct2 = lintText(STRUCT2, { format: 'tex' })
+ok('lone subsection detected', ids(struct2).has('lone_subsection'), JSON.stringify(struct2.findings.map(f => f.id)))
+ok('short section detected', ids(struct2).has('section_short'))
+ok('structure counters include depth rules', struct2.stats.loneSubsections >= 1 && struct2.stats.shortSections >= 1, JSON.stringify({ l: struct2.stats.loneSubsections, s: struct2.stats.shortSections }))
+ok('a long section is not flagged short', struct2.stats.shortSections === 1, String(struct2.stats.shortSections))
+lossless(struct2, 'struct2')
+
+const PASSIVE_DOC = [
+  'The samples were collected by the team.',
+  'The results were verified twice.',
+  'The model was trained on three datasets.',
+  'Errors were corrected before release.',
+  'The baseline is described in Section 2.',
+  'We report the median across runs.',
+  'The code is released with the paper.',
+  'Two annotators labelled every example.',
+].join(' ')
+const passiveDoc = lintText(PASSIVE_DOC, { format: 'txt' })
+ok('passive density is measured', passiveDoc.stats.passiveRatio >= 0.5, String(passiveDoc.stats.passiveRatio))
+ok('passive finding fires above the threshold', ids(passiveDoc).has('passive_density'), JSON.stringify(passiveDoc.findings.map(f => f.id)))
+const passiveHigh = lintText(PASSIVE_DOC, { format: 'txt', passiveLimit: 0.9 })
+ok('passive threshold is configurable', !ids(passiveHigh).has('passive_density'), String(passiveHigh.stats.passiveRatio))
+
+const STYLE = 'This design is very unique and the schedule is more optimal. Enter your PIN number at the ATM machine.'
+const style = lintText(STYLE, { format: 'txt' })
+ok('uncomparable flagged', ids(style).has('uncomparable'), JSON.stringify(style.findings.map(f => f.id)))
+ok('redundant acronym flagged', ids(style).has('redundant_acronym'))
+ok('style counters are reported', style.stats.uncomparables >= 2 && style.stats.redundantAcronyms >= 2, JSON.stringify({ u: style.stats.uncomparables, r: style.stats.redundantAcronyms }))
+ok('style findings never fail or warn', style.findings.filter(f => ['uncomparable', 'redundant_acronym'].includes(f.id)).every(f => f.severity === 'info'))
 
 // ---------------------------------------------------------------- 7. full round-trip on every shape
 for (const r of [messy, clean, math, empty, zh, gptish, stack]) {
