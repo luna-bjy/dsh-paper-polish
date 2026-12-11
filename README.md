@@ -16,6 +16,7 @@
 | `polish_humanize` | 让稿子读起来像人写 | 六维人味指标＋0–100 人味分（节奏 CV／句首多样性／证据锚定／词表套话／立场限定／段落同形）＋ GPT 句式第 7 维；逐行「怎么改」处方；`action=deai` 零 token 本地改写，每处改动后重验数字集合·引文键·公式字节·锁定短语，任一变化即回滚该处；GPT 句式分 ≥40 时 `rewrite` 自动切 `degpt` 模式 |
 | `polish_gpt` | 专治英文 GPT「不像人」的**句子构造**（非单词） | `detect`：0–100 GPT 句式分 + 逐句命中 + 密度，识别双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、无灵主语+拔高动词、句长过于均匀；`prescribe`：每类命中给「改法」处方（结构类绝不自动删）；`repair`：零 token 确定性 pass，只做绝不改事实的结构修复（` — `→逗号、同义反复 `each and every`→`each`、整块删句首空转引子），逐处重验数字/公式/引文/锁定短语，动到即回滚 |
 | `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$` 与 equation/align 等公式环境，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、LaTeX 结构（标题首字母大小写与句末标点、题注句点、`\cite` 前后间距、`Figure 3`/`表 1` 硬编码编号应改 `\ref`、`\includegraphics` 绝对路径、`\newpage` 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词、英文被动语态占比（`passiveLimit` 可调，默认 35%）、不可比形容词（very unique）、冗余缩写（PIN number））、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
+| `polish_grammar` | 英文语法与用法体检（零 token） | 规则型检查：冠词 a/an（含 `an MRI` / `an 8-core` 的发音规则）、重复词、its/it's 与 their/there、then/than、affect/effect、lead/led、comprised of、discuss about、emphasize on、although…but、because…so、标点空格（跳过 e.g./Fig./`\cite` 键名）、小写 i、专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语、单位写法（`10 %`、`5 mins`）；公式/代码/URL 与 `\cite{a,b}` 内部自动屏蔽；只到 warn/info，不做需要词表的 agreement 猜测 |
 
 ### 云端层（经 Host `llm` 服务旁路调用，产生 token 花费）
 
@@ -405,10 +406,28 @@ v1.16.0 接完浅层结构规则后，这轮把剩下的“容易误报、所以
 校准后 `thin.tex` 的全部输出：1 条 `hardcoded_ref`（warn）+ 1 条 `section_short`（info），没有其他噪声；规范英文样例结构与风格项均为 0。
 
 
+### 规则型语法层：`polish_grammar`（v1.18.0）
+
+LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，搬进插件要么带几十 MB 词典，要么误报失控。这轮做的是**不需要词表也能确定性判定**的那一层，28 类规则：
+
+- **冠词**：a/an 按发音判——`an MRI`、`an LED`、`an 8-core`（字母名/数字读音），`a university`、`a user`（/juː/），`an hour`、`an honest`（静音 h）；`historic/historical` 两种写法都放行
+- **重复词**：`the the`、`of of`；`had had`、`that that` 明确放行
+- **经典易混**：its/it's、their/there/they're、then/than、affect/effect（只查名词方向）、lead/led、comprised of、consist of 被动、discuss about、emphasize on、can be able to、despite of、the reason is because、a lot 拼写、loose/lose、a criteria、less + 可数复数、amount of + 可数复数、逗号 + et al.
+- **中式句式**：although…but、because…so 同句并用；`According to X, it shows…` 冗余框架（info）
+- **标点空格**：逗号/句号/分号后缺空格、标点前多空格；自动跳过 `e.g.`/`i.e.`/`Fig.`/首字母缩写/数字小数点/LaTeX 花括号内部
+- **大小写**：小写 `i`；GitHub/LaTeX/Python/MATLAB 等专名（info）
+- **一致性**：英式/美式混用（colour/color、modelling/modeling…）
+- **冗词与单位**：`in order to`、`due to the fact that` 等 12 条；`10 %`、`5 mins`
+
+明确**不做**：拼写检查、主谓一致、时态——这些需要词典或 parser，硬猜只会制造用户学会忽略的噪声。规则全部 warn/info，不产生 FAIL，也不改原文。
+
+校准：干净学术段落零命中；中文稿基本不触发（规则以英文词形为锚）；`\cite{a,b}`、`$a apple$`、行内代码都不会误报。`test/grammar.mjs` 58 断言，覆盖每类规则的命中与放行两侧。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
-- `node test/smoke.mjs` → 23 passed（挂载 **26 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
+- `node test/smoke.mjs` → 24 passed（挂载 **27 工具**、schema 落在 DSH 强制 JSON Schema 子集、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
 - `node test/cloud.mjs` → 16 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因）
 - `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
@@ -419,6 +438,7 @@ v1.16.0 接完浅层结构规则后，这轮把剩下的“容易误报、所以
 - `node test/lint.mjs` → 78 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查）
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
+- `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 - 真实环境实测（desktop profile，v1.2.9）：`polish_models` 列出 15 个 provider / 51 个模型（50 可用），fan-out 自动选中 `deepseek-official/deepseek-v4-pro` + `sdhj/glm-5.4`（两个不同强模型）；`polish_glossary` 落盘 `<workspace>/.dsh-paper-polish/glossary.json`；`polish_rewrite(panel=true)` 真实调用 2 次（566 in / 1833 out tokens），守卫 pass、51→69 分，并写出 `panel.html` 决策页；其中一路由返回空补全被单独隔离，未影响整批
 - 落盘通道：插件用 Node `fs`（原子 tmp+rename）写自己的工作区子目录 `.dsh-paper-polish/`，不覆盖任何既有文件。Host 的 `ctx.fs` 是带审批的工具通道，插件直接用它写盘会被沙箱按 `workspace-write` 拒绝，因此不采用

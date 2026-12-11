@@ -58,6 +58,7 @@ import { extractNumbers } from './lib/text.js'
 import { lintText } from './lib/lint.js'
 import { captionPrompt, lintCaption, buildCaptionMessages, CAPTION_MAX_WORDS } from './lib/caption.js'
 import { checkBib } from './lib/bib.js'
+import { checkGrammar } from './lib/grammar.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -3413,6 +3414,73 @@ function bibTool(config, ctx) {
 }
 
 /**
+ * Deterministic English grammar & usage checks (zero-token, offline, read-only).
+ * Rule inventory: write-good (illusion/tooWordy), Academic-Writing-Check,
+ * proselint (misc/redundancy) and the TeXtidote style family.
+ */
+function grammarTool(config, ctx) {
+  return {
+    name: 'polish_grammar',
+    description: '英文语法与用法体检：零 token、纯本地、只读。规则型检查（不靠词表也不靠模型）——冠词 a/an（含 an MRI / an 8-core 的发音规则）、重复词（the the）、经典易混词（its/it’s、their/there、then/than、affect/effect、lead/led、comprised of、consist of）、中式搭配（discuss about、emphasize on、can be able to、despite of、although…but、because…so、the reason is because）、标点空格（逗号/句号后缺空格、标点前多空格，自动跳过 e.g./Fig./LaTeX 键名）、小写 i 与专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语（in order to/due to the fact that）、单位写法（10 %、5 mins）。数学公式、代码、URL 与 \\cite{a,b} 键名内部自动屏蔽。只报 warn/info，不做 subject-verb agreement 这类需要词表的猜测；原文绝不修改。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      limit: { type: 'integer', description: 'Max findings returned; default 80.' },
+      format: { type: 'string', description: 'Override format detection (tex/typ/md/txt).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn'] },
+          lang: { type: 'string' },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              severity: { type: 'string', enum: ['warn', 'info'] },
+              line: { type: 'integer' },
+              excerpt: { type: 'string' },
+              message: { type: 'string' },
+              fix: { type: 'string' },
+            },
+          } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`GRAMMAR: ${v.error}`])
+        const st = v.stats ?? {}
+        const f = st.findings ?? {}
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN' }[v.verdict] ?? v.verdict
+        const mark = { warn: '⚠', info: '·' }
+        return text([
+          `${badge} — 语法体检 · ${v.source ?? ''}`,
+          `词 ${st.words ?? 0} · WARN ${f.warn ?? 0} / INFO ${f.info ?? 0} · 命中规则 ${(st.rules ?? []).length}`,
+          ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
+          v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'GRAMMAR')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'pass', lang: 'en', stats: {}, findings: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      const out = checkGrammar(loaded.raw, { limit: args?.limit ?? 80 })
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+    },
+  }
+}
+
+/**
  * Register tools, the always-on loop section, and the on-demand skill.
  * @param {object} ctx - Cordis host context.
  * @param {object} [config] - bundle row config (the patch layer wins over defaults).
@@ -3446,6 +3514,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(lintTool(cfg, ctx))), 'paper-polish: polish_lint tool')
   ctx.effect(() => ctx.tools.register(withSanitize(captionTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_caption tool')
   ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(grammarTool(cfg, ctx))), 'paper-polish: polish_grammar tool')
 
   if (cfg.guidance) {
     ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')
