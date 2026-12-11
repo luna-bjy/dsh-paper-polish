@@ -194,7 +194,7 @@ ok('every finding has message + severity', [messy, zh, gptish].every(r => r.find
 ok('options are honoured (limit)', lintText(MESSY, { format: 'tex', limit: 2 }).findings.length <= 2)
 
 // ---------------------------------------------------------------- 8. audit integration (delivery gate surfaces in the report)
-const { buildAudit } = await import('../lib/audit.js')
+const { buildAudit, collectAudit } = await import('../lib/audit.js')
 const failLint = lintText(MESSY, { format: 'tex' })
 const au = buildAudit({ source: 'paper.tex', format: 'tex', lint: failLint, spend: { calls: 0 }, cache: {} })
 const lintSection = au.sections.find(s => s.title === '交付前写作门')
@@ -219,6 +219,13 @@ ok('preflight folds the lint warning instead of duplicating it', auPf.warnings.s
 const pfClean = runPreflight(CLEAN, { format: 'txt', checks: ['lint', 'grammar'] })
 const auPfClean = buildAudit({ source: 'clean.txt', format: 'txt', preflight: pfClean, spend: { calls: 0 }, cache: {} })
 ok('a PASS preflight adds no blocking warning', !auPfClean.warnings.some(w => w.includes('投稿前体检')), JSON.stringify(auPfClean.warnings))
+const pfWarn = runPreflight('This is a apple.', { format: 'txt', checks: ['grammar'] })
+const auPfWarn = buildAudit({ source: 'warn.txt', format: 'txt', preflight: pfWarn, spend: { calls: 0 }, cache: {} })
+ok('a WARN preflight still raises a review warning', auPfWarn.warnings.some(w => w.includes('投稿前体检 WARN')), JSON.stringify(auPfWarn.warnings))
+const auPfData = collectAudit({ source: 'paper.tex', format: 'tex', lint: failLint, preflight: pfFail, spend: {}, cache: {} })
+const firstLintTodo = failLint.todos[0]
+ok('a lint finding is not repeated when preflight carries it', auPfData.todos.filter(t => t.includes(firstLintTodo)).length === 1, JSON.stringify(auPfData.todos))
+ok('audit todos are unique', new Set(auPfData.todos).size === auPfData.todos.length, JSON.stringify(auPfData.todos))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

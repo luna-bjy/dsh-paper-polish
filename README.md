@@ -461,6 +461,17 @@ v1.20 把 preflight 接进面板后发现一个浪费：面板每 3 秒重测时
 `test/preflight.mjs` 40 断言（新增 4 条复用契约）、`test/p4.mjs` 53 断言、`test/smoke.mjs` 的面板端点断言复用计数；全量 14 套件 **653 断言全绿**。
 
 
+### 代码审查修复（v1.22.0）
+
+对归约与接线层做了一轮针对性审查，修掉三处真实问题：
+
+- **审计报告待办重复**：preflight 已经带 `[写作门（lint）]` 前缀的待办，审计又原样追加一遍 lint 的 `todos`；现在会剔除已被 preflight 覆盖的 lint 项，并对合并后的列表按顺序去重。同一条硬伤不再在待办里出现两次
+- **WARN 静默**：有 preflight 时，为避免与 lint 告警重复，曾把 lint WARN 一并吞掉；现在 preflight 为 `warn` 时仍会给出一条「投稿前体检 WARN」提醒（含建议项与准备度），FAIL 的阻断逻辑不变
+- **模板标识串味**：`config.preset` 是写作风格预设（`general` / `academic`…），不是评分/章节模板 id（`cumcm` / `mcm` / `generic` / `journal`）。之前面板把前者漏进确定性扫描器；现在按 `RUBRIC_IDS` / `TEMPLATE_IDS` 分别解析，互不污染
+
+`test/lint.mjs` 87 断言（新增 3 条：去重、WARN 提醒、lint 项不重复）；全量 14 套件 **656 断言全绿**。另扫过一遍：`index.js` / `client.js` / `lib/*.js` 无遗留 `console.log` / `debugger` / `TODO` / 空 `catch {}`。
+
+
 ## 开发验证
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具）
@@ -472,7 +483,7 @@ v1.20 把 preflight 接进面板后发现一个浪费：面板每 3 秒重测时
 - `node test/p2.mjs` → 54 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损）
 - `node test/p3.mjs` → 66 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**以及每篇任务都必须落盘逐段进度且末段计数等于总段数**）
 - `node test/p4.mjs` → 53 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；preflight 的 verdict/score/阻断/待修与复用计数进入看板并与报告同源；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
-- `node test/lint.mjs` → 84 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查；preflight 汇总进入 audit 段/stats/todos，且不重复报同一次 lint FAIL）
+- `node test/lint.mjs` → 87 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查；preflight 汇总进入 audit 段/stats/todos，且不重复报同一次 lint FAIL；preflight WARN 仍提醒、lint 待办不重复、合并待办唯一）
 - `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）

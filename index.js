@@ -2796,18 +2796,22 @@ async function collectRoundAudit(cwd, config, options = {}) {
     }
   }
   const scan = runScans && loaded.raw.length > 0
+  // `config.preset` is a style preset (general/academic/...), not a rubric or
+  // section-template id. Never leak it into the deterministic scanners.
+  const rubricId = RUBRIC_IDS.includes(options.template) ? options.template : 'cumcm'
+  const templateId = TEMPLATE_IDS.includes(options.template) ? options.template : rubricId
   const math = scan ? inspectMath(loaded.raw, { format: loaded.format }) : undefined
   const refsResult = scan ? checkRefs(loaded.raw, { format: loaded.format, files: await listWorkspaceFiles(cwd) }) : undefined
   const trace = scan ? traceScore(loaded.raw, { format: loaded.format }) : undefined
   const lint = scan ? lintText(loaded.raw, { format: loaded.format, limit: 10 }) : undefined
-  const templateCheck = scan ? checkTemplate(loaded.raw, { template: options.template ?? config.preset, format: loaded.format }) : undefined
+  const templateCheck = scan ? checkTemplate(loaded.raw, { template: templateId, format: loaded.format }) : undefined
   const grammarCheck = scan ? checkGrammar(loaded.raw, { limit: 10 }) : undefined
-  const rubric = scan ? auditRubric(loaded.raw, { template: options.template, format: loaded.format, mathReport: math }) : undefined
+  const rubric = scan ? auditRubric(loaded.raw, { template: rubricId, format: loaded.format, mathReport: math }) : undefined
   // The board already measured every gate except template/grammar; hand those
   // results to preflight instead of scanning the same manuscript twice.
   const preflight = scan ? runPreflight(loaded.raw, {
     format: loaded.format,
-    template: options.template ?? config.preset,
+    template: templateId,
     precomputed: { lint, refs: refsResult, math, template: templateCheck, rubric, trace, grammar: grammarCheck },
   }) : undefined
   // Human-voice measurement is local and deterministic, so the board and the report can
@@ -2823,7 +2827,7 @@ async function collectRoundAudit(cwd, config, options = {}) {
   const data = collectAudit({
     source: loaded.source,
     format: loaded.format,
-    template: rubric?.template ?? options.template ?? config.preset,
+    template: rubricId,
     spend,
     cache: cacheStats(),
     cacheTop: cacheTop(6),
