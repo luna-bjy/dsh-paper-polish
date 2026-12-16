@@ -1,0 +1,13 @@
+{
+  "id": "citation-review-locator-ok",
+  "kind": "false-positive",
+  "probe": "citation",
+  "rule": "review_with_number",
+  "format": "txt",
+  "family": "citation-number",
+  "input": "The review [3] reported in Table 2 that methods vary.",
+  "expected": { "finds": false, "mustNotInclude": ["review_with_number"] },
+  "why": "Table 2 是定位符不是测量值：综述句里指到某张表不应被误判为「把数值当成该文献测得的结果」。",
+  "addedIn": "v1.33",
+  "source": "v1.33 修复 citation 年份/定位符误报"
+}

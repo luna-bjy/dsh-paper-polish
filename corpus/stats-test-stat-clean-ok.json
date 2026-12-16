@@ -1,0 +1,12 @@
+{
+  "id": "stats-test-stat-clean-ok",
+  "kind": "false-positive",
+  "probe": "stats",
+  "rule": "stat_spacing",
+  "family": "stats-reporting",
+  "input": "Accuracy differed, t(28) = 2.31, F(2, 45) = 4.21, r(48) = .32, and χ²(1) = 5.02.",
+  "expected": { "finds": false },
+  "why": "规范的 t(28) = 2.31、F(2, 45) = 4.21、r(48) = .32、χ²(1) = 5.02 必须整段放行，不能把干净报告判成体例问题。",
+  "addedIn": "v1.33",
+  "source": "APA 7 检验统计量报告体例"
+}

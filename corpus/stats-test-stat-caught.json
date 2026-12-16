@@ -1,0 +1,12 @@
+{
+  "id": "stats-test-stat-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "stat_spacing",
+  "family": "stats-reporting",
+  "input": "Accuracy differed, t(28)=2.31 and F(2,45)=4.21.",
+  "expected": { "finds": true, "includeIds": ["stat_spacing", "df_spacing"] },
+  "why": "检验统计量的写法（等号空格、自由度逗号后空格）是审稿人常挑的体例问题，t(28)=2.31 与 F(2,45) 必须给出 info 级提示。",
+  "addedIn": "v1.33",
+  "source": "APA 7 检验统计量报告体例"
+}

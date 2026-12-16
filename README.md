@@ -42,7 +42,7 @@
 | `polish_apply` | 按段改文件 | `plan` 列出 prose/heading/protected 单元；`edit` 提交 `[{index,text}]`，**命令·公式·环境·链接目标不守恒即拒绝**，再叠一层段落守卫（保留率阈值、公式逐字、假设锁定、保护短语），返回逐段 `marks` 增删统计与 `formulas` 计数；只写 `.polished` 副本与报告，**原件永不覆盖**（`write=true` 才落盘） |
 | `polish_pipeline` | 整篇流水线 | 分单元 → 判类型分发路由 → 术语表 + preset 注入 → 逐单元云端改写各自过守卫 → 跨节术语统一 → 产出 `.polished` + `.polish-report.md` + `.polish-panel.html`；术语有冲突时返回 `blocked-conflict` 且不花 token；写完自动存快照并更新段落看板；成稿自动过 lint 门并给出 `preflight` 投稿体检结论；`remaining` 支持续跑 |
 | `polish_versions` | 快照与逐段审核看板 | `list` 浏览历史快照（时间戳 + 改动报告）、`save` 手动快照、`restore` 回退（默认写恢复副本，`overwrite=true` 先自动快照当前内容再覆盖原件）、`states` 读看板（可按状态筛选）、`set` 批量标注 待审核/已采纳/已驳回/待重写。索引存 `.dsh-paper-polish/versions.json`，正文块存 `.dsh-paper-polish/snapshots/<sha>.txt`（按内容去重，每文件留 40 份） |
-| `polish_stats` | 统计报告体检（零 token，v1.30） | p 值（前导零、P/p 大小写、`p = 0` 错误、比较符空格，抓同一稿件混用 `0.05`/`.05` 或 `P`/`p`）、置信区间（`95% CI` 的 % 空格、建议方括号、区间连字符）、效应量（`d`/`r` 等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用，中英文皆可）、样本量（`n`/`N` 空格与大小写混用）、`mean ± SD` 空格、多重比较是否说明校正。`style=numeric`（默认，0.05）或 `apa`（.05）；体例建议记 info、确定错误记 warn；公式/代码/URL/`\cite` 屏蔽。只读，不改原文；已接入 preflight 与 report |
+| `polish_stats` | 统计报告体检（零 token，v1.30，v1.33 增强） | p 值（前导零、P/p 大小写、`p = 0` 错误、比较符空格，抓同一稿件混用 `0.05`/`.05` 或 `P`/`p`；带左词边界，`subgroup = .05`、`group=2` 不误读）、置信区间（`95% CI` 的 % 空格、建议方括号、区间连字符，支持 LaTeX `95\% CI`）、效应量（`d`/`r` 等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用，中英文皆可）、样本量（`n`/`N` 空格与大小写混用）、`mean ± SD` 空格、检验统计量写法（`t(28) = 2.31`、`F(2, 45)`、`r(48)`、`χ²(1)` 的自由度逗号与等号空格、`χ2`/`χ^2` 记法）、多重比较是否说明校正。`style=numeric`（默认，0.05）或 `apa`（.05）；体例建议记 info、确定错误记 warn；公式/代码/URL/`\cite` 屏蔽，但 LaTeX 斜体 `\textit{p}` 与转义百分号照常识别。只读，不改原文；已接入 preflight 与 report |
 | `polish_bib` | 文献库（.bib）体检 | 规则取自 biblint 的 `check` / `dups`：重复键、按条目类型缺必填字段、同条目字段重复、条目括号未闭合、`year` 非四位整数、页码单连字符或倒置、`author` 里写 et al、`$` 奇偶不配对、`@string` 重名、标题重复（忽略大小写/标点/虚词）；传 `tex` / `texFile` 交叉检查“`\cite` 了但库里没有”与“库里有却没人引”。只读，不改 .bib |
 | `polish_preflight` | 投稿前一键体检 | 一次调用跑 lint / refs / math / template / rubric / trace / grammar（可选 bib），统一成 `pass / warn / fail` 与 0–100 准备度；阻断只看 lint FAIL、refs 高危、bib FAIL，math/template 的风险仅 `strict=true` 才阻断；输出 `blockers` / `advisories` / 按优先级排序的 `todo`，`write=true` 落 `.dsh-paper-polish/preflight-<时间>.md` |
 
@@ -306,7 +306,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 
 规则引擎最大的风险是「修 A 误伤 B」，而这类回归在人工验收里几乎看不见。所以钉了两层防线：
 
-- **[corpus/](corpus/)**：64 条真实样本，每条一个 JSON（`kind` = `false-positive` / `false-negative`，`probe`、`rule`、`input`、`expected`、`why`、`family`）。覆盖 11 个探针、23 个家族：`state-of-the-art` 被当营销形容词、引文键 `[12]` 与年份被当成被引数值、pH/K/mol 被当未展开缩写、`\cite{a_b}` 里的下划线被报裸 `_`、`Figure 3 shows` 的现在时被判时态错、GitHub/LaTeX 大小写、`91.4%` 紧贴与 `10 %` 空格的风格混用、长文里每百句率被稀释导致学术腔漏报……漏报样本同样必备（否则阈值可以随便调松）。
+- **[corpus/](corpus/)**：77 条真实样本，每条一个 JSON（`kind` = `false-positive` / `false-negative`，`probe`、`rule`、`input`、`expected`、`why`、`family`）。覆盖 12 个探针、24 个家族：`state-of-the-art` 被当营销形容词、引文键 `[12]` 与年份被当成被引数值、pH/K/mol 被当未展开缩写、`\cite{a_b}` 里的下划线被报裸 `_`、`Figure 3 shows` 的现在时被判时态错、GitHub/LaTeX 大小写、`91.4%` 紧贴与 `10 %` 空格的风格混用、长文里每百句率被稀释导致学术腔漏报、`subgroup = .05` 被读成 p 值、`\textit{p} = 0.000` 被屏蔽漏检、综述句里的年份与 `Table 2` 被当测量值……漏报样本同样必备（否则阈值可以随便调松）。
 - **[test/corpus.mjs](test/corpus.mjs)** 逐条**真回放**：调用对应 lib 探针，断言「这条现在不误报了 / 这条确实还抓得到」。仍有缺陷的样本标 `knownIssue` 并进白名单，白名单里的条目断言的是「**当前仍然错**」——一旦有人把规则修好，这些哨兵会立刻变红，提示把豁免摘掉，防线不会挂着过期免死金牌。
 - **[test/property.mjs](test/property.mjs)**：随机化 + 自动缩小的属性测试（10 条不变量 × 数百随机样本，输入字母表刻意包含 `\ { } $ % _ & # ~ ^`、全角标点与 emoji）。钉住的性质包括 `diff→apply` 必须逐字重建目标、`invert→apply` 必须逐字还原原文、任意 offset 越界不吞字、掩码-还原是恒等变换、行索引与朴素 split 一致、扫描器返回体必须 JSON 无损且 verdict 取值稳定、`splitUnits` 不丢不造文本、派生文件名不新增目录层级。换 seed 可复现，失败打印最小反例。
 
@@ -314,7 +314,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 
 - 评分与命中是**启发式**：用于同一稿件改写前后比较，不代表学术质量；逻辑、创新点、实验设计仍需领域判断。
 - `polish_check` 只保证“改稿没偏离原文”，不保证“原文本身正确”；不检索文献、不校验引文真伪。
-- `polish_bib` 只做**机械**检查（键、字段、页码、年份、括号、交叉引用），不核对文献真实性：DOI 是否指向该文、作者顺序与年份是否与原刊一致、条目是否张冠李戴，都需要联网比对，不在本工具范围。
+- `polish_bib` 的默认检查只做**机械**检查（键、字段、页码、年份、括号、交叉引用），不核对文献真实性；需要核对 DOI 是否指向该文、标题/年份/作者是否与原刊一致时用 `action=verify`（经 Crossref 在线比对，实例内缓存，失败降级为离线 `crosscheck`），`action=crosscheck` 可离线检查 DOI/arXiv 编号形式与年份一致性。
 - 云端质量取决于所选路由：路由缺失、配额耗尽或无凭据时返回 `unavailable / failed / over-budget`，此时应回退本地闭环，而不是反复重试。
 - 保守阈值会误报：领域确需被动语态或“我们”时，`advisories` 可忽略，`violations` 才必须处理。
 - 公式、代码、URL 被屏蔽后分析，公式内部符号错误不在范围（但公式本体在 before/after 中单独守恒比对）。
@@ -586,23 +586,23 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 
 ## 开发验证
 
-一条命令跑全套：`npm test` → **30/30 套件、1414 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
+一条命令跑全套：`npm test` → **30/30 套件、1458 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；英文改写提示词注入段落/章节契约与时态/衔接规则，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 28 passed（挂载 **34 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
-- `node test/gpt.mjs` → 62 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
-- `node test/cloud.mjs` → 17 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因；英文改写带章节 move 提示词与段落级 `english` 评估）
-- `node test/files.mjs` → 11 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
+- `node test/gpt.mjs` → 110 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
+- `node test/cloud.mjs` → 23 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因；英文改写带章节 move 提示词与段落级 `english` 评估）
+- `node test/files.mjs` → 12 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构）
 - `node test/p0.mjs` → 59 passed（P0+P1 验收：公式块隔离（含整文档环境不得吞掉内部公式）、段落守卫阈值/重试/假设锁定/套话豁免、数学静态检查只告警、差异化路由分类与预设表、diff 的公式隔离与三种渲染）
 - `node test/p2.mjs` → 54 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损）
 - `node test/p3.mjs` → 66 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**以及每篇任务都必须落盘逐段进度且末段计数等于总段数**）
 - `node test/p4.mjs` → 53 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；preflight 的 verdict/score/阻断/待修与复用计数进入看板并与报告同源；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
-- `node test/lint.mjs` → 87 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查；preflight 汇总进入 audit 段/stats/todos，且不重复报同一次 lint FAIL；preflight WARN 仍提醒、lint 待办不重复、合并待办唯一）
-- `node test/caption.mjs` → 60 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
+- `node test/lint.mjs` → 99 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查；preflight 汇总进入 audit 段/stats/todos，且不重复报同一次 lint FAIL；preflight WARN 仍提醒、lint 待办不重复、合并待办唯一）
+- `node test/caption.mjs` → 73 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损）
 - `node test/bib.mjs` → 50 passed（文献库契约：重复键/未闭合判 fail 且带行号，缺必填字段按条目类型报（book 允许 editor），字段重复、年份、页码单连字符与倒置、author 里的 et al、`$` 奇偶、`@string` 重名、标题重复逐条命中；`tex` 交叉检查缺条目与未引用、`\nocite{*}` 不误报；中文标题不触发非 ASCII 噪声；解析覆盖嵌套花括号/引号值/括号分隔条目；2000 条目与 limit 截断、JSON 无损）
 - `node test/grammar.mjs` → 58 passed（语法层契约：a/an 按发音判（an MRI / an 8-core / a university / an hour）、重复词与 had had 放行、17 类易混词逐条命中、although…but 与 because…so 同句才报、标点空格跳过 e.g./Fig./数字/LaTeX 键名、小写 i 与专名大小写、英式美式混用、冗词与单位；数学/代码/`\cite{a,b}` 不误报、空输入与 limit 截断、行号与 JSON 无损）
-- `node test/english.mjs` → 33 passed（英文写作教练：干净稿放行、同词开头/句长均匀/名词化/缩写/段落漂移逐条命中、IMRaD 章节识别与 move 缺失、plan/sections、limit 截断与 JSON 无损；Methods 时态混用与 Results 无动机摆动命中，一致过去时与 Table/Figure 现在时不误报；相邻段落无承接命中、已有过渡词放行；全部 advisory）
-- `node test/math.mjs` → 11 passed（数学/行索引回归：断链与未定义符号的行号准确、无显式行索引时 `collectDefinitions` 仍可用、JSON 无损、20 万字符稿 2 秒预算内完成且 findings 有上限；公式分段与 refs 的时间预算和精确行号——钉住 81 秒→46ms、refs 848ms→4ms 的共享行索引修复）
+- `node test/english.mjs` → 58 passed（英文写作教练：干净稿放行、同词开头/句长均匀/名词化/缩写/段落漂移逐条命中、IMRaD 章节识别与 move 缺失、plan/sections、limit 截断与 JSON 无损；Methods 时态混用与 Results 无动机摆动命中，一致过去时与 Table/Figure 现在时不误报；相邻段落无承接命中、已有过渡词放行；全部 advisory）
+- `node test/math.mjs` → 23 passed（数学/行索引回归：断链与未定义符号的行号准确、无显式行索引时 `collectDefinitions` 仍可用、JSON 无损、20 万字符稿 2 秒预算内完成且 findings 有上限；公式分段与 refs 的时间预算和精确行号——钉住 81 秒→46ms、refs 848ms→4ms 的共享行索引修复）
 - `node test/preflight.mjs` → 40 passed（归约契约：干净稿 100 分 pass；lint FAIL / refs 高危 / bib FAIL 三类阻断分别生效并进入 todo；grammar 只 warn；template 风险默认不阻断、strict 升级为阻断；非阻断 FAIL 与阻断 FAIL 在 Markdown 中分别标注；checks 子集与未知 id；无 bib 时跳过；空稿不抛错；Markdown 含结论/表格/待修；复用已测结果时以传入结果为准、未覆盖项仍实跑、复用数可计；JSON 无损）
 - `node test/report.mjs` → 36 passed（总体检归约：脏稿被多个探针同时命中且严格按 severity 排序、修复批次条数之和等于 findings 总数、批次必须给出可执行工具与排序理由、机械修排在判断修之前而补事实永远最后、探针抛错降级为一条 low 说明而其余探针照常出结果、`precomputed` 复用计数、`checks` 子集与未知 id、`extras` 可注入新探针、仅启发式问题永不阻断（与 preflight 同一政策）、Markdown 分四档且无 `[object Object]`、值级无 `undefined`/非有限数）
 - `node test/groups.mjs` → 51 passed（批量采纳：按 kind/risk/size/section/tell 分组计数守恒、交叉维度分组、未知维度退化、`include/exclude/maxChangeChars/minChangeChars/includeRisk/ids/prefer` 每条规则各断一次、含数字或引文键的行判 `blocked` 且保守模式连 `needs-eye` 一起拒、值不变的数字改动只算 needs-eye、dry-run 不改原文、两条抢同一区间只落一条且落败方被报告、偏移漂移经重定位仍能命中、专有名词被小写化列为 needs-eye、JSON 往返无损）
@@ -611,7 +611,12 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/voice-store.mjs` → 37 passed（画像持久化：首次运行报「无文件但结构可用」、多份样本按句数加权合并且二次采样是增量加权、`replace` 才丢弃历史、短文被跳过、`recordDecision` 对同一 `patchId` 幂等且丢弃零改动、缺 id 报错、反复否决的类别生成「不要再做这类改动」、反复采纳的类别生成「可批量处理」、样本不足时置信必须为 low 且不得硬编偏好、损坏 JSON 先备份 `.corrupt-*` 再重建且不静默覆盖、reset 后可继续写、数值叶全为有限数）
 - `node test/rc.mjs` → 44 passed（`.polishrc`：行/块注释与尾逗号可解析、字符串里的 `//`（URL）不被误删、未知键进 ignoredKeys 且不致命、非法阈值只忽略该键并 warning、`passiveLimit>1` 视为占比并 clamp、extend 与 replace 同时给出时 replace 优先并报冲突、四层优先级各覆盖一次且 `sources`/`overridden` 可回答「谁定的」、guard-rules 的 forbidden 与 rc 的 forbidden 合并去重并声明、acronyms.allow/deny 分列、detect 只接受已知白名单布尔、vocabulary 三态 builtin/extended/replaced、向上发现与显式路径越界拒绝、空配置也产出完整形状）
 - `node test/panel2.mjs` → 27 passed（面板增强：引用支撑矩阵渲染带 a11y 标签与键盘可达、缺口行高亮、无数据时给引导而非空白、主张文本被 HTML 转义、按 kind 分组并给出整组否决/保留、数值变化被 `factwarn` 标记且 diff 里数字加底纹、跳过的行自成一组、dry-run 条显示采纳/跳过计数、画像卡显示样本数与置信、90 行分组窗口放宽到 80 而扁平变更仍限 12、`<details>` 标签闭合平衡）
-- `node test/corpus.mjs` → 173 passed（误报回归防线：69 条样本逐条 schema 校验与 id 唯一、按 probe 真回放、KNOWN_ISSUES 已清零（v1.31 转正最后一条 state-of-the-art 误报）、家族分布与双向覆盖下限、反向夹具证明防线真能拦下未来误报、uncovered 不算通过、整批 JSON 无损）
+- `node test/stats.mjs` → 73 passed（统计报告体检：p 值前导零/APA 体例、`p = 0` 硬伤、P/p 混用、`p` 词边界（`subgroup = .05`、`group=2` 不误读）、LaTeX `\textit{p}` 照常检查、置信区间空格/方括号/连字符与 `95\% CI` 识别、`ciCount` 与 `ciTight`/`ciLoose` 计数、效应量 d/r 标签数值矛盾（中英文）、η² 记法混用、n/N 与 mean ± SD、检验统计量 `t(28) = 2.31`/`F(2, 45)`/`r(48)`/`χ²(1)` 自由度与等号空格、`χ2` 记法、多重比较校正；公式/代码/URL 屏蔽、`limit` 截断、JSON 无损）
+- `node test/bibcontext.mjs` → 44 passed（引用生态：cite 句主题词与文献标题匹配、引用密度与堆叠、文献新鲜度、强断词覆盖率矩阵、DOI/arXiv/卷期页交叉检查、在线元数据核验与缓存命中/强制刷新/降级、注入 fetch 不触网）
+- `node test/abbrev.mjs` → 16 passed（缩写跨章一致性：多种写法、大小写漂移、首次使用顺序、缺全称；正当 `Full Name (ACRO)` 放行）
+- `node test/citation.mjs` → 22 passed（引用句措辞：综述被写成实证证据判 high、强断言、According to 时态、综述带数值；未知类型不臆断；年份与 `Table 2`/`Section 4.1` 定位符不算测量值；`[3]` 键号不算数值；bib 类型推断；limit 与 JSON 无损）
+- `node test/voice.mjs` → 8 passed（作者声音画像：句长直方图、连接词语义类别、同作者两稿距离小于不同作者）
+- `node test/corpus.mjs` → 189 passed（误报回归防线：77 条样本逐条 schema 校验与 id 唯一、按 probe 真回放、KNOWN_ISSUES 已清零（v1.31 转正最后一条 state-of-the-art 误报）、家族分布与双向覆盖下限、反向夹具证明防线真能拦下未来误报、uncovered 不算通过、整批 JSON 无损）
 - `node test/property.mjs` → 10 条性质全成立（随机 + 缩小，可用 `PPROP_SEED` 复现：`diff→apply` 逐字重建目标、`invert→apply` 逐字还原原文、任意 offset 不越界且不匹配即不动、掩码-还原恒等、行索引与朴素 split 一致、lint/grammar 返回体类型与无损稳定、`compareSpans` 对恒等文本必判 ok、`splitUnits` 不丢不造文本且 blank 单元不携带内容、提取出的数字与引文键都能回溯到原文、派生文件名不新增目录层级）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 

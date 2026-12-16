@@ -30,6 +30,13 @@ ok('review with a concrete number is flagged', kinds(reviewNumber).includes('rev
 const noKeyError = inspectCitations('According to [3], accuracy proves high and reaches 91.4%.', { referenceTypes: TYPES, format: 'txt' })
 ok('citation keys are not read as measured numbers', !kinds(noKeyError).includes('review_with_number'), JSON.stringify(noKeyError.findings) + ' / ' + noKeyError.findings.map(f=>f.kind))
 
+const yearOnly = inspectCitations('The survey [3] reported the trend in 2020.', { referenceTypes: TYPES, format: 'txt' })
+ok('a publication year is not a measured number', !kinds(yearOnly).includes('review_with_number'), JSON.stringify(yearOnly.findings))
+const locatorOnly = inspectCitations('The review [3] reported in Table 2 that methods vary.', { referenceTypes: TYPES, format: 'txt' })
+ok('a table locator is not a measured number', !kinds(locatorOnly).includes('review_with_number'), JSON.stringify(locatorOnly.findings))
+const sectionOnly = inspectCitations('The review [3] reported in Section 4.1 that methods vary.', { referenceTypes: TYPES, format: 'txt' })
+ok('a section locator is not a measured number', !kinds(sectionOnly).includes('review_with_number'), JSON.stringify(sectionOnly.findings))
+
 const strong = inspectCitations('According to [5], the framework establishes a new state of the art.', { referenceTypes: TYPES, format: 'txt' })
 ok('strong claim under According-to is flagged', kinds(strong).includes('strong_claim_from_citation'), JSON.stringify(strong.findings))
 

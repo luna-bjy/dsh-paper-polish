@@ -29,16 +29,43 @@ ok('mixed leading zeros flagged', has(checkStats('First p < 0.05, second p < .01
 ok('uppercase P flagged', has(checkStats('The result: P < 0.05.'), 'p_case'))
 ok('mixed P/p flagged', has(checkStats('First p < 0.05, then P < 0.01.'), 'p_case_mixed'))
 ok('all-lower p clean', clean('First p < 0.05, then p < 0.01.'))
+ok('p inside a word is not a p-value (group=2)', clean('The group=2 differed, p = 0.03.'))
+ok('p inside a word does not trigger mixed leading zeros', clean('The subgroup = .05 differed, p = 0.03.'))
+ok('p inside a word is not counted', checkStats('The group = 2 had p = 0.03.').stats.pValues === 1)
+ok('LaTeX italic p is checked, not blanked', has(checkStats('The effect was significant (\\textit{p} = 0.000).'), 'p_equals_zero'))
+ok('LaTeX italic p leading-zero style is checked', has(checkStats('The effect was significant (\\textit{p} < .05).'), 'p_zero_style'))
+ok('LaTeX italic p is counted', checkStats('Significant (\\emph{p} < 0.05).').stats.pValues === 1)
 
 /* ---------------------------------------------------------- CIs */
 
 ok('95 % CI flags spacing', has(checkStats('The 95 % CI was reported.'), 'ci_spacing'))
 ok('95%CI flags missing gap', has(checkStats('The 95%CI was reported.'), 'ci_spacing'))
 ok('95% CI clean', clean('The 95% CI was reported.'))
+ok('CI count is reported, not stuck at zero', checkStats('The 95% CI [1.2, 3.4] and 90 % CI [0.1, 0.2].').stats.ciCount === 2)
+ok('CI tight/loose split is exposed', (() => {
+  const s = checkStats('The 95% CI [1.2, 3.4] and 90 % CI [0.1, 0.2].').stats
+  return s.ciTight === 1 && s.ciLoose === 1
+})())
+ok('LaTeX escaped percent CI is recognised and clean', checkStats('We report a 95\\% CI [0.12, 0.34] for the gain.').findings.length === 0)
+ok('LaTeX escaped percent CI is counted', checkStats('We report a 95\\% CI [0.12, 0.34] for the gain.').stats.ciCount === 1)
+ok('LaTeX escaped percent CI spacing is flagged', has(checkStats('We report a 95 \\% CI [0.12, 0.34].'), 'ci_spacing'))
+ok('LaTeX escaped percent bare range is flagged', has(checkStats('We report a 95\\% CI 1.2 - 3.4.'), 'ci_bracket'))
 ok('bare CI range flagged', has(checkStats('The 95% CI 1.2 - 3.4 was reported.'), 'ci_bracket'))
 ok('bracketed CI clean', clean('The 95% CI [1.2, 3.4] was reported.'))
 ok('hyphen inside bracket flagged', has(checkStats('The 95% CI [1.2 - 3.4].'), 'ci_dash'))
 ok('comma inside bracket clean', clean('The 95% CI [1.2, 3.4].'))
+
+/* ---------------------------------------------------------- test statistics */
+
+ok('t(28)=2.31 spacing flagged', has(checkStats('Accuracy differed, t(28)=2.31.'), 'stat_spacing'))
+ok('F(2,45) df comma flagged', has(checkStats('Accuracy differed, F(2,45) = 4.21.'), 'df_spacing'))
+ok('F(2, 45)=4.21 spacing flagged', has(checkStats('Accuracy differed, F(2, 45)=4.21.'), 'stat_spacing'))
+ok('t (28) = 2.31 paren gap flagged', has(checkStats('Accuracy differed, t (28) = 2.31.'), 'stat_spacing'))
+ok('χ2 notation flagged', has(checkStats('Accuracy differed, χ2(1) = 5.02.'), 'chi_notation'))
+ok('χ^2 notation flagged', has(checkStats('Accuracy differed, χ^2(1) = 5.02.'), 'chi_notation'))
+ok('canonical test statistics clean', clean('Accuracy differed, t(28) = 2.31, F(2, 45) = 4.21, r(48) = .32, and χ²(1) = 5.02.'))
+ok('test statistics are counted', checkStats('t(28) = 2.31 and F(2, 45) = 4.21.').stats.testStats === 2)
+ok('test statistics never reach warn', checkStats('Accuracy differed, t(28)=2.31, F(2,45)=4.21, χ2(1)=5.02.').verdict === 'pass')
 
 /* ---------------------------------------------------------- effect sizes */
 
@@ -92,7 +119,7 @@ ok('byRule sums to all findings', Object.values(noLimit.stats.byRule).reduce((n,
 
 const many = checkStats('p<.05. '.repeat(50))
 ok('limit truncates', many.findings.length === 80 && many.omitted > 0, `len=${many.findings.length} omitted=${many.omitted}`)
-ok('rule count exported', STATS_RULE_COUNT === 14)
+ok('rule count exported', STATS_RULE_COUNT === 19)
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exitCode = failed > 0 ? 1 : 0

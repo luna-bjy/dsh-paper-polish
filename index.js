@@ -3922,7 +3922,7 @@ function grammarTool(config, ctx) {
 function statsTool(config, ctx) {
   return {
     name: 'polish_stats',
-    description: '统计报告体检：零 token、纯本地、只读。检查 p 值写法（前导零、大小写 P/p、p = 0 的错误、比较符空格，并抓出同一稿件混用 0.05/.05 或 P/p）、置信区间（95% CI 的 % 空格、建议方括号、区间连字符）、效应量（d/r 与等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用）、样本量（n/N 空格与大小写混用）、mean ± SD 空格、以及多重比较是否说明校正。数学公式、代码、URL 与 \\cite 键内部自动屏蔽。严格区分体例建议（info）与确定错误（warn）；style=numeric（默认，0.05）或 apa（.05）；原文绝不修改。',
+    description: '统计报告体检：零 token、纯本地、只读。检查 p 值写法（前导零、大小写 P/p、p = 0 的错误、比较符空格，并抓出同一稿件混用 0.05/.05 或 P/p）、置信区间（95% CI 的 % 空格、建议方括号、区间连字符）、效应量（d/r 与等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用）、样本量（n/N 空格与大小写混用）、mean ± SD 空格、检验统计量写法（t(28) = 2.31、F(2, 45)、r(48)、χ²(1) 的自由度逗号与等号空格、χ2/χ^2 记法）、以及多重比较是否说明校正。数学公式、代码、URL 与 \\cite 键内部自动屏蔽，但 LaTeX 斜体符号 \\textit{p} 与转义百分号 95\\% CI 照常识别。严格区分体例建议（info）与确定错误（warn）；style=numeric（默认，0.05）或 apa（.05）；原文绝不修改。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
@@ -3964,7 +3964,7 @@ function statsTool(config, ctx) {
         const mark = { warn: '⚠', info: '·' }
         return text([
           `${badge} — 统计报告体检 · ${v.source ?? ''} · 体例 ${v.style ?? 'numeric'}`,
-          `p 值 ${st.pValues ?? 0} · 区间 ${st.ciCount ?? 0} · 效应量 ${st.effectCount ?? 0} · WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
+          `p 值 ${st.pValues ?? 0} · 区间 ${st.ciCount ?? 0} · 效应量 ${st.effectCount ?? 0} · 检验统计量 ${st.testStats ?? 0} · WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
           ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
           v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
           v.note,

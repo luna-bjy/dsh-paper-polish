@@ -1,0 +1,12 @@
+{
+  "id": "stats-latex-ci-ok",
+  "kind": "false-positive",
+  "probe": "stats",
+  "rule": "ci_spacing",
+  "family": "stats-reporting",
+  "input": "We report a 95\\% CI [0.12, 0.34] for the gain.",
+  "expected": { "finds": false },
+  "why": "LaTeX 里百分号写作 \\%，规范的 95\\% CI [a, b] 必须放行，不能因转义反斜杠被当成非法写法。",
+  "addedIn": "v1.33",
+  "source": "v1.33 让置信区间识别 LaTeX 转义百分号"
+}

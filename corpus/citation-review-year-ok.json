@@ -1,0 +1,13 @@
+{
+  "id": "citation-review-year-ok",
+  "kind": "false-positive",
+  "probe": "citation",
+  "rule": "review_with_number",
+  "format": "txt",
+  "family": "citation-number",
+  "input": "The survey [3] reported the trend in 2020.",
+  "expected": { "finds": false, "mustNotInclude": ["review_with_number"] },
+  "why": "年份 2020 不是测量数值：引用综述时顺带提到年份不应被判成「综述带具体测量结果」。",
+  "addedIn": "v1.33",
+  "source": "v1.33 修复 citation 年份/定位符误报"
+}

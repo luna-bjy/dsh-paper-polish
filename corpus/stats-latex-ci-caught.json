@@ -1,0 +1,12 @@
+{
+  "id": "stats-latex-ci-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "ci_spacing",
+  "family": "stats-reporting",
+  "input": "We report a 95 \\% CI 1.2 - 3.4 for the gain.",
+  "expected": { "finds": true, "includeIds": ["ci_spacing", "ci_bracket"] },
+  "why": "LaTeX 写法 95 \\% CI 的空格错误与裸区间都必须抓到；修复前整个区间规则对 \\% 视而不见。",
+  "addedIn": "v1.33",
+  "source": "v1.33 让置信区间识别 LaTeX 转义百分号"
+}

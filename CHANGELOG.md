@@ -2,6 +2,24 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.33.0 — 2026-12-16
+
+修掉 `polish_stats` 与引用句检查的四处误报/漏报，并新增检验统计量写法检查；测试 30 文件 / **1458 条断言全绿**（1418 → 1458）。
+
+### 修复
+
+- **`polish_stats` 把单词里的 p 当成统计符号**：p 值正则没有左词边界，`The subgroup = .05 differed, p = 0.03.` 里的 `subgroup` 会被读成 `p = .05`，再与真正的 `p = 0.03` 凑成「混用前导零」的假 warn（把 pass 直接翻成 warn）；`group=2` 也会误报 `p_spacing`。现在要求 p 前不能是字母或反斜杠，词内 p 不再计数也不触发规则。
+- **`stats.ciCount` 恒为 0**：`ciTight` / `ciLoose` 从未累加，面板与 preflight 的「区间 N」永远显示 0。现在按规范/非规范写法分别计数，输出 `ciCount`、`ciTight`、`ciLoose`。
+- **LaTeX 稿件统计检查静默失效**：`\textit{p}`、`\emph{p}` 这类单字母斜体命令被整段屏蔽，`\textit{p} = 0.000` 这种最典型的 LaTeX 写法完全漏检；`95\% CI` 因转义反斜杠也不被置信区间正则识别（`ci_spacing` / `ci_bracket` 与计数全部失效）。现在单字母命令保留字母原偏移（其余命令仍屏蔽），CI 正则接受 `\%` 并在修法里保留转义写法。
+- **`polish_english action=citation` 把年份与定位符当测量值**：`The survey [3] reported the trend in 2020.`、`reported in Table 2 that ...` 里的 2020 / Table 2 被 `review_with_number` 判成「综述带具体数值」。现在先剔除年份（19xx/20xx）与 Table/Fig./Section/Eq. 等定位符再判定，真正的测量值（91.4%）照常命中。
+
+### 新增
+
+- **检验统计量写法检查**（`polish_stats`，3 条新规则，均为 info）：`t(28) = 2.31`、`F(2, 45) = 4.21`、`r(48) = .32`、`χ²(1) = 5.02` —— 自由度逗号后缺空格（`df_spacing`）、统计量与括号/比较符两侧空格不对（`stat_spacing`）、`χ2`/`χ^2` 记法（`chi_notation`）；`stats.testStats` 计数，工具 render 与 preflight 摘要同步显示。`STATS_RULE_COUNT` 14 → 19。
+- **corpus 回归样本 +8（共 77 条）**：stats 词边界误报、LaTeX 斜体 p 漏检、LaTeX `\%` CI 放行与命中、检验统计量命中与规范放行；citation 年份与 Table 定位符放行。`test/stats.mjs` 52 → 73、`test/citation.mjs` 19 → 22、`test/corpus.mjs` 173 → 189。
+- **guidance 同步**：常驻循环与 skill 的投稿前清单补上 `polish_stats`，preflight 清单补上 stats 检查项（此前仍写 8 项）。
+- **文档漂移修正**：README「开发验证」数字与缺失测试条目（stats / bibcontext / abbrev / citation / voice）同步；「已知边界」里「不核对文献真实性、不在本工具范围」与 v1.28 的 `polish_bib action=verify` 在线 DOI 核验矛盾，已改写；安装说明标题版本、示例目录名与测试数同步到 1.33.0，并去掉残留的本机路径。
+
 ## 1.32.0 — 2026-12-16
 
 元数据在线核验加缓存、修正前几版遗留的文档数字漂移；测试 30 文件 / **1418 条断言全绿**。

@@ -1,0 +1,12 @@
+{
+  "id": "stats-latex-italic-p-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "p_equals_zero",
+  "family": "stats-reporting",
+  "input": "The effect was significant (\\textit{p} = 0.000).",
+  "expected": { "finds": true, "includeIds": ["p_equals_zero"] },
+  "why": "LaTeX 稿件最常把 p 写成 \\textit{p}；单字母斜体命令必须保留字母而不是整段屏蔽，否则 p = 0.000 这类硬伤会漏检。",
+  "addedIn": "v1.33",
+  "source": "v1.33 修复 LaTeX 斜体 p 值漏检"
+}

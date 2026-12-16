@@ -1,0 +1,12 @@
+{
+  "id": "stats-p-word-boundary-ok",
+  "kind": "false-positive",
+  "probe": "stats",
+  "rule": "p_zero_mixed",
+  "family": "stats-reporting",
+  "input": "The subgroup = .05 differed from the control, p = 0.03.",
+  "expected": { "finds": false, "mustNotInclude": ["p_zero_style", "p_spacing", "p_zero_mixed"] },
+  "why": "subgroup 里的 p 不是统计符号 p：缺词边界时会把它读成 p = .05，再和真正的 p = 0.03 凑成「混用前导零」的假 warn。",
+  "addedIn": "v1.33",
+  "source": "v1.33 修复 polish_stats p 值正则词边界回归"
+}
