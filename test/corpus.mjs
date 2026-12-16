@@ -34,6 +34,8 @@ import { traceScore } from '../lib/trace.js'
 import { scan } from '../lib/scan.js'
 import { inspectCitations } from '../lib/citation.js'
 import { auditAbbreviations } from '../lib/glossary.js'
+import { checkFigureNumbers } from '../lib/figmatch.js'
+import { checkRefs } from '../lib/refs.js'
 import { loadCorpus, assertSample, runCorpus, corpusCoverage, parseSample, CORPUS_PROBES } from '../lib/corpus.js'
 
 let passed = 0
@@ -133,6 +135,14 @@ const PROBES = {
   abbrev(input) {
     const a = auditAbbreviations(input, FIXTURE_GLOSSARY)
     return { probe: 'abbrev', verdict: a.verdict, ids: a.findings.map(f => f.kind), findings: a.findings, stats: a.stats }
+  },
+  figmatch(input, format) {
+    const r = checkFigureNumbers(input, { format })
+    return { probe: 'figmatch', verdict: r.verdict, ids: r.rows.map(row => row.rule), findings: r.rows, stats: r.stats }
+  },
+  refs(input, format) {
+    const r = checkRefs(input, { format })
+    return { probe: 'refs', verdict: r.verdict, ids: r.findings.map(f => f.kind), findings: r.findings, stats: r.stats }
   },
 }
 

@@ -119,6 +119,14 @@ ok('empty document is clean', checkRefs('').verdict === 'clean')
 const cleanDoc = '见图\\ref{fig:a}。\n\\begin{figure}\\caption{c}\\label{fig:a}\\end{figure}'
 ok('a consistent document passes', checkRefs(cleanDoc, { format: 'tex' }).findings.filter(row => row.severity === 'high').length === 0,
   JSON.stringify(checkRefs(cleanDoc, { format: 'tex' }).findings.map(row => row.kind)))
+const texEmail = 'Contact \\texttt{alice@university.edu} for data.\nFigure~\\ref{fig:a} shows it.\n\\begin{figure}\\caption{c}\\label{fig:a}\\end{figure}'
+ok('a LaTeX e-mail address is not a Typst reference', checkRefs(texEmail, { format: 'tex' }).findings.every(row => row.kind !== 'label_broken'),
+  JSON.stringify(checkRefs(texEmail, { format: 'tex' }).findings.map(row => [row.kind, row.target])))
+const typReport = checkRefs('= Intro\nSee @fig:a and @fig:missing.\n#figure[Chart]<fig:a>', { format: 'typ' })
+ok('Typst references are still checked in typ format', typReport.findings.some(row => row.kind === 'label_broken' && row.target === 'fig:missing'),
+  JSON.stringify(typReport.findings.map(row => [row.kind, row.target])))
+ok('a Typst e-mail address is not a reference', checkRefs('Contact alice@uni.edu. See @fig:a.\n<fig:a>', { format: 'typ' }).findings.every(row => row.kind !== 'label_broken'),
+  JSON.stringify(checkRefs('Contact alice@uni.edu. See @fig:a.\n<fig:a>', { format: 'typ' }).findings.map(row => [row.kind, row.target])))
 const math = inspectMath(rich, { format: 'tex' })
 
 // ----------------------------------------------------------------- trace

@@ -1,0 +1,18 @@
+{
+  "id": "figmatch-fig-abbrev-caught",
+  "kind": "false-negative",
+  "probe": "figmatch",
+  "rule": "drift",
+  "format": "tex",
+  "family": "figure-number",
+  "input": "\\section{Results}\nAs shown in Fig. 2, accuracy improves by 40\\%.\n\\begin{figure}\n\\caption{Baseline accuracy of 88\\%.}\n\\label{fig:first}\n\\end{figure}\n\\begin{figure}\n\\caption{Tuned accuracy of 35\\%.}\n\\label{fig:second}\n\\end{figure}",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "drift"
+    ]
+  },
+  "why": "Fig. 2 是最常见的图表缩写引用，且「Fig.」的句点曾被当句末把句子切开；修复后按文档顺序解析到第二张图并抓到 40% vs 35% 的冲突。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复 figmatch 数字编号引用与缩写切句"
+}

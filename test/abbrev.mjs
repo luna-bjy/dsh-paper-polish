@@ -60,6 +60,11 @@ ok('multiple drift patterns coexist', new Set(kinds(many)).size >= 2, JSON.strin
 ok('findings are advisory', many.verdict === 'warn', many.verdict)
 ok('stats count glossary and acronym rows', many.stats.glossaryEntries === 2 && many.stats.acronymRows === 2, JSON.stringify(many.stats))
 
+const unrelatedParen = auditAbbreviations('We use SVM (see Table 1) in all experiments.', DOC)
+ok('an unrelated parenthetical is not an expansion', kinds(unrelatedParen).includes('missing_expansion'), JSON.stringify(unrelatedParen.findings))
+const expansionAfter = auditAbbreviations('We use SVM (Support Vector Machine) in all experiments.', DOC)
+ok('an expansion after the acronym is accepted', expansionAfter.findings.length === 0, JSON.stringify(expansionAfter.findings))
+
 const noDoc = auditAbbreviations('We use SVM and CNN.', { version: 2, entries: [] })
 ok('empty glossary yields no findings', noDoc.findings.length === 0 && noDoc.verdict === 'pass')
 ok('empty text is safe', auditAbbreviations('', DOC).verdict === 'pass')

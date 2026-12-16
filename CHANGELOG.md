@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.35.0 — 2026-12-16
+
+修掉图表核对、交叉引用、缩写展开与章节乱序提示的缺陷；测试 30 文件 / **1523 条断言全绿**（1500 → 1523）。
+
+### 修复
+
+- **`polish_figmatch` 不认 `Fig. 2` / `Tab. 2`，且数字编号常误报 `dangling`**（`lib/figmatch.js`）：
+  - `Fig. 2` 这类最常见的图表缩写完全不在引用模式里，`Fig.` 的句点还会被当句末把句子切成两半（「As shown in Fig.」+「2, accuracy …」），整句数字核对被跳过。现引用模式补上 `Fig.`/`Tab.`，句子切分改用小数与缩写安全的 `splitProseSentences`。
+  - 正文写 `Table 2` 而图表标签是 `\label{tab:results}`（LaTeX 常态）时按标签查不到，直接误报 medium 级 `dangling`。现在裸数字引用按文档顺序解析到第 N 个同类图表（`Table 2` = 第二张表），`\ref{...}` 仍按标签精确匹配；超出实际数量才报 dangling。
+  - `Fig. 2` / `Tab. 2` 的定位数字曾被当成测量值（`isStructural` 只认不带点的 `fig`/`tab`），会让「正文声称 2，表格里是 35」这种假冲突冒出来；已允许缩写后的句点。
+- **`polish_refs` 在 LaTeX 稿件上把邮箱当 Typst 引用**（`lib/refs.js`）：Typst 的 `@label` 检查没有按格式门控，`\texttt{alice@university.edu}` 会报 high 级 `label_broken`（「Typst 引用 @university 没有对应 <label>」），足以让 preflight 误判风险。现仅 `format === 'typ'` 时运行，并排除邮箱形态的 `@`。
+- **缩写全称判定过松**（`lib/glossary.js` `auditAbbreviations`）：只要缩写前后 60 字符内出现任意括号（如 `SVM (see Table 1)`）就认为已展开，`missing_expansion` 漏报。现要求括号内容真的拼出全称（首字母组成缩写或包含全称文本，支持连字符写法），`SVM (Support Vector Machine)` 仍放行。
+- **`polish_template` 乱序提示写反**（`lib/template.js`）：实际排在后面的章节被说成「出现在…之前」，改为「排在…之后，但模板要求它更靠前（模板第 N 位，后者第 M 位）」。
+
+### 测试与语料
+
+- corpus 84 → **90 条 / 27 家族 / 14 探针**：新登记 `figmatch` 与 `refs` 两个探针适配器，新增 `figure-number`、`cross-reference` 家族与缩写回归样本各 2 条；`test/corpus.mjs` 203 → 215、`test/figmatch.mjs` 51 → 57、`test/p2.mjs` 54 → 57、`test/abbrev.mjs` 16 → 18。
+- README / 安装说明 / `index.js` 工具描述同步到 1.35.0。
+
 ## 1.34.0 — 2026-12-16
 
 修掉冠词/句子切分/题注标签作用域三组真实缺陷；测试 30 文件 / **1500 条断言全绿**（1458 → 1500）。

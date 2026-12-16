@@ -1,0 +1,21 @@
+{
+  "id": "figmatch-table-ordinal-ok",
+  "kind": "false-positive",
+  "probe": "figmatch",
+  "rule": "dangling",
+  "format": "tex",
+  "family": "figure-number",
+  "input": "\\section{Results}\nTable 2 reports a 40\\% gain in accuracy.\n\\begin{table}\n\\caption{Accuracy of 91\\%.}\n\\label{tab:baseline}\n\\begin{tabular}{cc}\nm & a \\\\\nx & 91\n\\end{tabular}\n\\end{table}\n\\begin{table}\n\\caption{Accuracy of 40\\%.}\n\\label{tab:results}\n\\begin{tabular}{cc}\nm & a \\\\\nx & 40\n\\end{tabular}\n\\end{table}",
+  "expected": {
+    "finds": false,
+    "mustNotInclude": [
+      "drift",
+      "unmatched",
+      "unit",
+      "absent"
+    ]
+  },
+  "why": "Table 2 配 \\label{tab:results}（非数字标签）是 LaTeX 常态；按文档顺序解析到第二张表后应数值一致，而不是误报 dangling。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复 figmatch 数字编号引用与缩写切句"
+}

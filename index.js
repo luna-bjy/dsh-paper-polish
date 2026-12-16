@@ -4475,7 +4475,7 @@ function discourseTool(config, ctx) {
 function figmatchTool(config, ctx) {
   return {
     name: 'polish_figmatch',
-    description: '正文数字与图表数字一致性核对（零 token、纯本地、只读）：抽出每个 figure/table 的题注与表体数值，再抽出正文里引用了它并给出数字的句子，逐条比对，报出六类问题——absent（正文给了具体数值但图表里一个数都没有）、drift（正文 40% 而表里 35%）、ambiguity（0.4 倍 / 40% / 40 个百分点数值相同但语义不同）、unit（单位不同族且数值不对应）、direction（正文称下降而表内首末值递增）、unmatched/dangling（无法唯一配对 / 引用了源里不存在的图表）。配对先按量纲分桶（百分比只与百分比、倍数只与倍数、带单位量只与带单位量），所以一句里有两个数也能各自核对，且同量纲唯一配对的每一对都单独判定，不会只看第一对；40% 永远不会拿去和 120 epochs 比。判定仍然保守：凑不出唯一同量纲配对就报 unmatched 交人工，宁可漏判也不编造冲突；\\cite 键、年份、章节号、$公式$ 内的数字全部排除。图片像素里的数值不可见，这类边界写进 limitations。',
+    description: '正文数字与图表数字一致性核对（零 token、纯本地、只读）：抽出每个 figure/table 的题注与表体数值，再抽出正文里引用了它并给出数字的句子，逐条比对，报出六类问题——absent（正文给了具体数值但图表里一个数都没有）、drift（正文 40% 而表里 35%）、ambiguity（0.4 倍 / 40% / 40 个百分点数值相同但语义不同）、unit（单位不同族且数值不对应）、direction（正文称下降而表内首末值递增）、unmatched/dangling（无法唯一配对 / 引用了源里不存在的图表）。配对先按量纲分桶（百分比只与百分比、倍数只与倍数、带单位量只与带单位量），所以一句里有两个数也能各自核对，且同量纲唯一配对的每一对都单独判定，不会只看第一对；40% 永远不会拿去和 120 epochs 比。正文引用支持 \\ref 标签、Figure/Table 编号、图/表与 Fig./Tab. 缩写，数字编号（如 Table 2）按文档顺序解析到第 N 个同类图表，与 \\label 命名无关；判定仍然保守：凑不出唯一同量纲配对就报 unmatched 交人工，宁可漏判也不编造冲突；\\cite 键、年份、章节号、$公式$ 内的数字全部排除。图片像素里的数值不可见，这类边界写进 limitations。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },

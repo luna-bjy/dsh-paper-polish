@@ -1,0 +1,14 @@
+{
+  "id": "abbrev-expansion-after-ok",
+  "kind": "false-positive",
+  "probe": "abbrev",
+  "rule": "missing_expansion",
+  "family": "abbrev-catch",
+  "input": "We use SVM (Support Vector Machine) in all experiments.",
+  "expected": {
+    "finds": false
+  },
+  "why": "缩写后紧跟全称括号（首字母 SVM）是合法展开，收紧判定后仍必须放行。",
+  "addedIn": "v1.35",
+  "source": "v1.35 收紧缩写全称展开判定"
+}

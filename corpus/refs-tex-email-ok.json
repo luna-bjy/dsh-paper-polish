@@ -1,0 +1,15 @@
+{
+  "id": "refs-tex-email-ok",
+  "kind": "false-positive",
+  "probe": "refs",
+  "rule": "label_broken",
+  "format": "tex",
+  "family": "cross-reference",
+  "input": "Contact \\texttt{alice@university.edu} for data.\nFigure~\\ref{fig:a} shows it.\n\\begin{figure}\n\\caption{c}\n\\label{fig:a}\n\\end{figure}",
+  "expected": {
+    "finds": false
+  },
+  "why": "LaTeX 作者邮箱里的 @university 曾被 Typst 引用检查当成 @label 引用，报出 high 级 label_broken；Typst 检查应只对 typ 格式生效。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复 refs Typst 检查未按格式门控"
+}

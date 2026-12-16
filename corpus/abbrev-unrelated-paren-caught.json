@@ -1,0 +1,17 @@
+{
+  "id": "abbrev-unrelated-paren-caught",
+  "kind": "false-negative",
+  "probe": "abbrev",
+  "rule": "missing_expansion",
+  "family": "abbrev-catch",
+  "input": "We use SVM (see Table 1) in all experiments.",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "missing_expansion"
+    ]
+  },
+  "why": "SVM 旁的括号是 (see Table 1) 不是全称展开；旧实现只要 60 字符内有任意括号就认为已展开，导致缺全称漏报。",
+  "addedIn": "v1.35",
+  "source": "v1.35 收紧缩写全称展开判定"
+}

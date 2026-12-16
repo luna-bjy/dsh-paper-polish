@@ -1,0 +1,18 @@
+{
+  "id": "refs-typst-ref-caught",
+  "kind": "false-negative",
+  "probe": "refs",
+  "rule": "label_broken",
+  "format": "typ",
+  "family": "cross-reference",
+  "input": "= Introduction\nSee @fig:missing for details.\n#figure[Chart]<fig:a>",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "label_broken"
+    ]
+  },
+  "why": "Typst 格式下 @fig:missing 没有对应 <label> 仍然必须报 high；按格式门控不能把真正的 Typst 断引也关掉。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复 refs Typst 检查未按格式门控"
+}

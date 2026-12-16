@@ -159,6 +159,31 @@ ok('empty input fails soft', empty.ok === false && empty.error !== undefined && 
 const noFloats = checkFigureNumbers('Just prose with 42 widgets and no floats at all.', { format: 'txt' })
 ok('a document without floats is clean', noFloats.verdict === 'clean' && noFloats.stats.figures === 0 && noFloats.stats.tables === 0)
 
+/* numeric display references: Fig. 2 / Table 2 are the Nth float in document order */
+const figOrdinalDoc = doc(`As shown in Fig. 2, accuracy improves by 40\\%.
+${figure('fig:first', 'Baseline accuracy of 88\\%.')}
+${figure('fig:second', 'Tuned accuracy of 35\\%.')}`)
+const figOrdinal = checkFigureNumbers(figOrdinalDoc, { format: 'tex' })
+ok('Fig. 2 is recognised as a reference', figOrdinal.stats.claims === 1 && figOrdinal.stats.compared === 1, JSON.stringify(figOrdinal.stats))
+ok('Fig. 2 resolves to the second figure and catches the drift', figOrdinal.rows.some(row => row.rule === 'drift' && row.key === 'fig:second' && row.observed.includes('40')), JSON.stringify(figOrdinal.rows))
+
+const tableOrdinalDoc = doc(`Table 2 reports a 40\\% gain in accuracy.
+${table('tab:baseline', 'Accuracy of 91\\%.', 'm & a \\\\ x & 91')}
+${table('tab:results', 'Accuracy of 40\\%.', 'm & a \\\\ x & 40')}`)
+const tableOrdinal = checkFigureNumbers(tableOrdinalDoc, { format: 'tex' })
+ok('Table 2 with a non-numeric label is not dangling', !tableOrdinal.rows.some(row => row.rule === 'dangling'), JSON.stringify(tableOrdinal.rows.map(row => row.rule)))
+ok('Table 2 resolves to the second table and agrees', tableOrdinal.stats.matched === 1 && tableOrdinal.rows.length === 0, JSON.stringify(tableOrdinal.stats))
+
+const tabAbbrevDoc = doc(`Tab. 2 reports a 40\\% gain in accuracy.
+${table('tab:a', 'Accuracy of 91\\%.', 'm & a \\\\ x & 91')}
+${table('tab:b', 'Accuracy of 40\\%.', 'm & a \\\\ x & 40')}`)
+const tabAbbrev = checkFigureNumbers(tabAbbrevDoc, { format: 'tex' })
+ok('Tab. 2 locator number is not read as a measured value', tabAbbrev.rows.length === 0 && tabAbbrev.stats.claims === 1, JSON.stringify({ rows: tabAbbrev.rows, claims: tabAbbrev.stats.claims }))
+
+const outOfRange = checkFigureNumbers(doc(`Table 5 reports a 40\\% gain.
+${table('tab:a', 'Accuracy of 40\\%.', 'm & a \\\\ x & 40')}`), { format: 'tex' })
+ok('a numeric reference past the last float is still dangling', outOfRange.rows.some(row => row.rule === 'dangling'), JSON.stringify(outOfRange.rows))
+
 const json = JSON.stringify(conflict)
 ok('the result survives a JSON round trip', JSON.stringify(JSON.parse(json)) === json)
 ok('no undefined or NaN leaks out', !/undefined|NaN/.test(json))
