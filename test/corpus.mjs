@@ -47,11 +47,7 @@ function ok(name, condition, extra) {
 }
 
 /** Admitted defects: the rule still misfires today. Fix the rule, then delete the row. */
-const KNOWN_ISSUES = [
-  // `state-of-the-art` sits in the marketing-adjective table, so a legitimate
-  // baseline comparison still scores one marketing hit on its own.
-  'state-word-gpt-adjective-pile',
-]
+const KNOWN_ISSUES = []
 const KNOWN_SET = new Set(KNOWN_ISSUES)
 
 /* --------------------------------------------------------------- fixtures */

@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.31.0 — 2026-12-16
+
+修掉 corpus 里最后一条 knownIssue 误报；测试 30 文件 / **1414 条断言全绿**。
+
+### 修复
+
+- **`adjective_pile` 的技术术语误报**：`state-of-the-art baseline`（后接被修饰名词、带对比数值）是有引用对象的技术术语，不是营销形容词堆叠。给该 tell 加 `exempt` 上下文正则 + 逐匹配过滤（不在豁免区间的命中才计数）。裸用 `state-of-the-art performance` 与真正的形容词堆叠仍照常命中；同一句里术语+裸用只算后者一次。
+- **corpus 哨兵转正**：`state-word-gpt-adjective-pile` 从 KNOWN_ISSUES 摘除、删掉 `knownIssue` 豁免字段，转为永久的 false-positive 回归断言。`test/gpt.mjs` 新增 3 条断言钉住术语豁免/裸用计数/混合句计数。
+- 至此 `KNOWN_ISSUES` 清空：所有历史 admitted defect 均已修复。
+
+### 说明
+
+- `.docx` 二进制回填作为**工作区独立工具** `D:/hongdui/docx-bridge.py` 提供（plan/apply/selftest），不并入插件——插件保持纯 Node / 零依赖。桥接只回填 prose 段、写 `.polished.docx` 副本、原件哈希只读校验、每段回填后重算数字与专名指纹，变动即回滚。
+
 ## 1.30.0 — 2026-12-16
 
 新增统计报告体检工具；工具数 33 → **34**，测试 29 → **30 个文件 / 1411 条断言全绿**（30/30 套件）。

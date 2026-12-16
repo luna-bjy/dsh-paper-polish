@@ -57,6 +57,16 @@ for (const want of ['emdash', 'neg_contrast', 'not_only', 'participle_tail', 'te
 ok('no signals false-fire on human prose', sigH.signals.filter(s => s.count > 0 && ['emdash', 'testament', 'realm', 'plays_role'].includes(s.id)).length === 0,
   JSON.stringify(sigH.signals.map(s => s.id)))
 
+// v1.31: a hyphenated technical term followed by the noun it modifies is a
+// citation, not a marketing pile; a bare "state-of-the-art" still counts.
+const sotaTerm = 'Our detector matches the state-of-the-art baseline at 91.4% mAP on COCO.'
+const sotaBare = 'Our approach achieves state-of-the-art performance through revolutionary design.'
+const counted = s => gptSignature(s).signals.find(x => x.id === 'adjective_pile')?.count ?? 0
+ok('state-of-the-art + baseline is exempt', counted(sotaTerm) === 0, String(counted(sotaTerm)))
+ok('bare state-of-the-art still counts', counted(sotaBare) >= 1, String(counted(sotaBare)))
+ok('mixed sentence counts only the bare one', counted('We beat the state-of-the-art baseline and call this state-of-the-art.') === 1,
+  String(counted('We beat the state-of-the-art baseline and call this state-of-the-art.')))
+
 ok('em dash is counted from raw text', sigG.stats.emDashes >= 2, String(sigG.stats.emDashes))
 ok('rows carry a line number', sigG.rows.every(r => Number.isInteger(r.line) && r.line >= 1))
 ok('rows sorted by descending risk', sigG.rows.slice(0, -1).every((r, i) => r.risk >= sigG.rows[i + 1].risk))

@@ -586,7 +586,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 
 ## 开发验证
 
-一条命令跑全套：`npm test` → **30/30 套件、1411 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
+一条命令跑全套：`npm test` → **30/30 套件、1414 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
 
 - `node test/selftest.mjs` → 15 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；英文改写提示词注入段落/章节契约与时态/衔接规则，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 28 passed（挂载 **34 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
@@ -611,7 +611,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/voice-store.mjs` → 37 passed（画像持久化：首次运行报「无文件但结构可用」、多份样本按句数加权合并且二次采样是增量加权、`replace` 才丢弃历史、短文被跳过、`recordDecision` 对同一 `patchId` 幂等且丢弃零改动、缺 id 报错、反复否决的类别生成「不要再做这类改动」、反复采纳的类别生成「可批量处理」、样本不足时置信必须为 low 且不得硬编偏好、损坏 JSON 先备份 `.corrupt-*` 再重建且不静默覆盖、reset 后可继续写、数值叶全为有限数）
 - `node test/rc.mjs` → 44 passed（`.polishrc`：行/块注释与尾逗号可解析、字符串里的 `//`（URL）不被误删、未知键进 ignoredKeys 且不致命、非法阈值只忽略该键并 warning、`passiveLimit>1` 视为占比并 clamp、extend 与 replace 同时给出时 replace 优先并报冲突、四层优先级各覆盖一次且 `sources`/`overridden` 可回答「谁定的」、guard-rules 的 forbidden 与 rc 的 forbidden 合并去重并声明、acronyms.allow/deny 分列、detect 只接受已知白名单布尔、vocabulary 三态 builtin/extended/replaced、向上发现与显式路径越界拒绝、空配置也产出完整形状）
 - `node test/panel2.mjs` → 27 passed（面板增强：引用支撑矩阵渲染带 a11y 标签与键盘可达、缺口行高亮、无数据时给引导而非空白、主张文本被 HTML 转义、按 kind 分组并给出整组否决/保留、数值变化被 `factwarn` 标记且 diff 里数字加底纹、跳过的行自成一组、dry-run 条显示采纳/跳过计数、画像卡显示样本数与置信、90 行分组窗口放宽到 80 而扁平变更仍限 12、`<details>` 标签闭合平衡）
-- `node test/corpus.mjs` → 173 passed（误报回归防线：69 条样本逐条 schema 校验与 id 唯一、按 probe 真回放、4 条 knownIssue 反向哨兵断言「当前仍错」故修好即变红、家族分布与双向覆盖下限、反向夹具证明防线真能拦下未来误报、uncovered 不算通过、整批 JSON 无损）
+- `node test/corpus.mjs` → 173 passed（误报回归防线：69 条样本逐条 schema 校验与 id 唯一、按 probe 真回放、KNOWN_ISSUES 已清零（v1.31 转正最后一条 state-of-the-art 误报）、家族分布与双向覆盖下限、反向夹具证明防线真能拦下未来误报、uncovered 不算通过、整批 JSON 无损）
 - `node test/property.mjs` → 10 条性质全成立（随机 + 缩小，可用 `PPROP_SEED` 复现：`diff→apply` 逐字重建目标、`invert→apply` 逐字还原原文、任意 offset 不越界且不匹配即不动、掩码-还原恒等、行索引与朴素 split 一致、lint/grammar 返回体类型与无损稳定、`compareSpans` 对恒等文本必判 ok、`splitUnits` 不丢不造文本且 blank 单元不携带内容、提取出的数字与引文键都能回溯到原文、派生文件名不新增目录层级）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 
