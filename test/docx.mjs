@@ -11,6 +11,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { extractDocxText, documentXmlToText, findZipEntry, isDocxName } from '../lib/docx.js'
+import { enqueue } from '../lib/queue.js'
 import { apply } from '../index.js'
 
 let passed = 0
@@ -198,6 +199,9 @@ ok('read-only humanize still analyses a .docx manuscript', readableAssess.ok ===
 
 const queueEnqueue = await find('polish_queue').execute({ action: 'enqueue', files: ['paper.docx'] }, exec)
 ok('polish_queue rejects .docx before the background pipeline', queueEnqueue.status === 'error' && String(queueEnqueue.hint).includes('docx-bridge'), JSON.stringify({ status: queueEnqueue.status, error: queueEnqueue.error, hint: queueEnqueue.hint }))
+
+const libQueue = await enqueue({ llm: {}, cwd: workspace, cfg: {} }, { files: ['paper.docx'], autoStart: false })
+ok('queue library rejects .docx so retry cannot bypass the guard', libQueue.ok === false && String(libQueue.hint).includes('docx-bridge'), JSON.stringify({ ok: libQueue.ok, error: libQueue.error, hint: libQueue.hint }))
 
 const versionSave = await find('polish_versions').execute({ action: 'save', file: 'paper.docx' }, exec)
 ok('polish_versions refuses to save a text snapshot for .docx', String(versionSave.error).includes('不保存文本快照'), JSON.stringify(versionSave))

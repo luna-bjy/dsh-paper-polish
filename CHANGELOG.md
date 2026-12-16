@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.41.0 — 2026-12-16
+
+### 修复
+
+- **`polish_queue retry` 绕过 docx 写保护**：v1.40 只在工具的 `enqueue` 分支拒绝 `.docx`，但 `retry` 直接调用 `lib/queue.js enqueue()`，旧队列里的 docx 任务仍会进入后台流水线。现把拒绝下沉到 `enqueue()` 本体，`enqueue` / `retry` 共用；工具返回底层 `hint`，不再用泛化提示覆盖 docx-bridge 替代路径。
+
+### 测试与文档
+
+- `test/docx.mjs` 35 → **36 条断言**：直接对 `lib/queue.js enqueue()` 验证 docx 拒绝，钉住 `retry` 也走同一道门。
+- 全量测试 32 套件 / **1566 条断言全绿**（1565 → 1566，固定 seed 1683702560）。
+- 安装说明与 package.json 同步到 1.41.0。
+
 ## 1.40.0 — 2026-12-16
 
 ### 修复

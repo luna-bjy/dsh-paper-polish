@@ -3135,7 +3135,7 @@ function queueTool(config, ctx, llm) {
           status: out.ok ? 'started' : 'error',
           queued: out.queued ?? [],
           ...after,
-          ...(out.error === undefined ? {} : { error: out.error, hint: '确认文件在工作区内，或先 list 看现有队列' }),
+          ...(out.error === undefined ? {} : { error: out.error, hint: out.hint ?? '确认文件在工作区内，或先 list 看现有队列' }),
         }
       }
       if (action === 'cancel') {
@@ -3155,7 +3155,7 @@ function queueTool(config, ctx, llm) {
         if (task === undefined) return { action, status: 'error', error: `找不到任务 ${args?.id ?? ''}`, ...view }
         const out = await enqueue({ llm, cwd: where.cwd, cfg: withPreset(config, task.opts?.preset) }, { files: [task.file], ...(task.opts === undefined ? {} : { opts: task.opts }) })
         record('queue', { action, retried: task.id })
-        return { action, status: out.ok ? 'started' : 'error', queued: out.queued ?? [], ...view, ...(out.error === undefined ? {} : { error: out.error }) }
+        return { action, status: out.ok ? 'started' : 'error', queued: out.queued ?? [], ...view, ...(out.error === undefined ? {} : { error: out.error, hint: out.hint }) }
       }
       const view = await inspectQueue(where.cwd)
       record('queue', { action: 'list', tasks: view.tasks.length })
