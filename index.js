@@ -3855,7 +3855,7 @@ function clipText(value, size = 60) {
 function grammarTool(config, ctx) {
   return {
     name: 'polish_grammar',
-    description: '英文语法与用法体检：零 token、纯本地、只读。规则型检查（不靠词表也不靠模型）——冠词 a/an（含 an MRI / an 8-core 的发音规则）、重复词（the the）、经典易混词（its/it’s、their/there、then/than、affect/effect、lead/led、comprised of、consist of）、中式搭配（discuss about、emphasize on、can be able to、despite of、although…but、because…so、the reason is because）、标点空格（逗号/句号后缺空格、标点前多空格，自动跳过 e.g./Fig./LaTeX 键名）、小写 i 与专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语（in order to/due to the fact that）、单位写法（10 %、5 mins）。数学公式、代码、URL 与 \\cite{a,b} 键名内部自动屏蔽。只报 warn/info，不做 subject-verb agreement 这类需要词表的猜测；原文绝不修改。',
+    description: '英文语法与用法体检：零 token、纯本地、只读。规则型检查（不靠词表也不靠模型）——冠词 a/an（句首 A/An 同样检查；an MRI / an 8-core / a university / a European / a hour-long 的发音与复合词规则；变量 a and b 不误判）、重复词（the the）、经典易混词（its/it’s、their/there、then/than、affect/effect、lead/led、comprised of、consist of）、中式搭配（discuss about、emphasize on、can be able to、despite of、although…but、because…so、the reason is because）、标点空格（逗号/句号后缺空格、标点前多空格，自动跳过 e.g./Fig./LaTeX 键名）、小写 i 与专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语（in order to/due to the fact that）、单位写法（10 %、5 mins）。数学公式、代码、URL 与 \\cite{a,b} 键名内部自动屏蔽。只报 warn/info，不做 subject-verb agreement 这类需要词表的猜测；原文绝不修改。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },

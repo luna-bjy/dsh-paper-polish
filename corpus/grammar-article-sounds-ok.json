@@ -1,0 +1,14 @@
+{
+  "id": "grammar-article-sounds-ok",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "article_choice",
+  "family": "article-choice",
+  "input": "A ubiquitous tool and a European study reached a unanimous decision in a one-sided test.",
+  "expected": {
+    "finds": false
+  },
+  "why": "ubiquitous/European/unanimous 是 /juː/ 音、one-sided 是 /w/ 音，都该用 a；它们曾被错放进元音音表或被按首字母判成 an。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复冠词音表与连字符复合词"
+}

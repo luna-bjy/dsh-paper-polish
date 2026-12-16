@@ -1,0 +1,14 @@
+{
+  "id": "grammar-its-possessive-ok",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "its_it_is",
+  "family": "confusable-and-doubled",
+  "input": "The model and its very nature matter; the method has its only weakness here.",
+  "expected": {
+    "finds": false
+  },
+  "why": "its very nature / its only weakness 是合法的物主代词用法，不能因为后面跟 very/only 就判成 it is。",
+  "addedIn": "v1.34",
+  "source": "v1.34 收窄 its/it's 易混词模式"
+}

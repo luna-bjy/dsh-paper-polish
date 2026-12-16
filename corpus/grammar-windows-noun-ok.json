@@ -1,0 +1,14 @@
+{
+  "id": "grammar-windows-noun-ok",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "proper_noun_case",
+  "family": "proper-noun",
+  "input": "We used sliding windows of length 5 and time windows of size 8.",
+  "expected": {
+    "finds": false
+  },
+  "why": "windows 是普通名词（sliding windows / time windows），只有 Microsoft windows、windows 11 这类操作系统语境才是专名。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复 windows 专名误报"
+}

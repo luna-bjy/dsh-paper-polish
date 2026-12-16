@@ -1,0 +1,18 @@
+{
+  "id": "english-decimal-opening-ok",
+  "kind": "false-positive",
+  "probe": "english",
+  "rule": "opening_repeat",
+  "family": "english-catch",
+  "input": "Model 1 reaches 91.1% accuracy on the benchmark. Model 2 reaches 91.2% accuracy on the benchmark. Model 3 reaches 91.3% accuracy on the benchmark. Model 4 reaches 91.4% accuracy on the benchmark. Model 5 reaches 91.5% accuracy on the benchmark. Model 6 reaches 91.6% accuracy on the benchmark.",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "opening_repeat"
+    ],
+    "atMost": 1
+  },
+  "why": "91.1% 的小数点曾被当句号，六句变十二句，还会凭空多出一条以 accuracy 开头的 opening_repeat；现在只应命中一次（以 model 开头）。",
+  "addedIn": "v1.34",
+  "source": "v1.34 共享小数安全的句子切分"
+}

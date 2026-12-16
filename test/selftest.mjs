@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { scan } from '../lib/scan.js'
 import { check } from '../lib/check.js'
 import { vocabulary } from '../lib/vocab.js'
-import { splitSentences, maskProtected, extractNumbers } from '../lib/text.js'
+import { splitSentences, splitProseSentences, maskProtected, extractNumbers } from '../lib/text.js'
 
 const rules = []
 const test = (name, fn) => rules.push([name, fn])
@@ -12,6 +12,19 @@ test('splits English sentences without breaking et al. / decimals', () => {
   const { text } = maskProtected('We used 3.5 M params, e.g. a small grid. Smith et al. showed gains. It works.')
   const sentences = splitSentences(text)
   assert.equal(sentences.length, 3, JSON.stringify(sentences.map(s => s.text)))
+})
+
+test('abbreviation suffix inside a word never glues sentences together', () => {
+  const text = 'The model was trained. Next we test it. We compared the systems. The gap is small.'
+  const sentences = splitSentences(text).filter(entry => entry.kind === 'sentence')
+  assert.equal(sentences.length, 4, JSON.stringify(sentences.map(s => s.text)))
+})
+
+test('prose splitter keeps decimals and abbreviations inside one sentence', () => {
+  const parts = splitProseSentences('Accuracy rises from 88.2% to 91.4% on the test set. See Fig. 2 and Smith et al. [3] for details.')
+  assert.equal(parts.length, 2, JSON.stringify(parts.map(p => p.text)))
+  assert.ok(parts[0].text.includes('91.4%'))
+  assert.ok(parts[1].text.includes('et al. [3]'))
 })
 
 test('masks formulas so numbers inside math are not prose', () => {

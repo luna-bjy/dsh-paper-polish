@@ -1,0 +1,17 @@
+{
+  "id": "caption-label-scope-caught",
+  "kind": "false-negative",
+  "probe": "caption",
+  "rule": "caption_no_label",
+  "family": "caption-hygiene",
+  "input": "\\begin{figure}\n\\caption{\\textbf{First plot.} Accuracy across training epochs.}\n\\end{figure}\n\\begin{figure}\n\\caption{\\textbf{Second plot.} Loss across training epochs.}\n\\label{fig:loss}\n\\end{figure}\nWe show \\ref{fig:loss} in the text.",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "caption_no_label"
+    ]
+  },
+  "why": "第一个 figure 没有 \\label；标签扫描不能越过 \\end{figure} 把下一张图的 fig:loss 抢过来。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复题注标签作用域"
+}

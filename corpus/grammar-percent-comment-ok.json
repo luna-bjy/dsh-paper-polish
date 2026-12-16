@@ -1,0 +1,14 @@
+{
+  "id": "grammar-percent-comment-ok",
+  "kind": "false-positive",
+  "probe": "grammar",
+  "rule": "unit_space",
+  "family": "unit-thousand-format",
+  "input": "The table shows 90\n% a LaTeX comment line",
+  "expected": {
+    "finds": false
+  },
+  "why": "行尾数字后换行再遇到 LaTeX 注释符 %，不是「数字与百分号之间有空格」。",
+  "addedIn": "v1.34",
+  "source": "v1.34 限制 unit_space 只匹配同行空白"
+}

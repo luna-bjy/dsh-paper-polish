@@ -2,6 +2,28 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.34.0 — 2026-12-16
+
+修掉冠词/句子切分/题注标签作用域三组真实缺陷；测试 30 文件 / **1500 条断言全绿**（1458 → 1500）。
+
+### 修复
+
+- **`polish_grammar` 冠词规则四处失真**（`lib/grammar.js`）：
+  - 句首 `A` / `An` 从未检查：冠词正则大小写敏感，`A apple`、`An university` 全部漏检。现改为大小写不敏感，并用 `NOT_AFTER_ARTICLE` 排除数学变量用法（`where a and b are positive` 不再误报「应为 an and」）。
+  - 音表分类错误：`one`、`once`、`ubiquitous`、`unanimous`、`European`、`eulogy`、`euphemism`、`U-turn` 被放进元音音表（部分还大小写不匹配），`a ubiquitous`、`a European`、`a one-sided` 会被错误建议成 `an …`。现全部归入辅音/yodh 音表并统一小写；连字符复合词按中心词判定（`a hour-long` → `an hour-long`，`a one-sided` 不再误报）；复数缩写按字母读（`an APIs`、`an LEDs` 正确，`an GPUs` 被抓）。
+  - `its very nature`、`its only weakness` 这类合法物主代词被 `its_it_is` 判成 `it is`；已从模式里去掉 `very` / `only`。
+  - `windows` 作普通名词（sliding windows / time windows）也被要求大写；现在只在 `Microsoft windows` / `windows 10/11/…` 等操作系统语境命中。
+  - `unit_space` 跨行匹配到 LaTeX 注释符：行尾数字 + 下一行 `% comment` 被误报「百分号前多了空格」；现只匹配同行空白。
+- **共享句子切分 `splitSentences` 把常见词尾当缩写**（`lib/text.js`）：缩写判断用 `endsWith` 没有词边界，`seeds.` 命中 `eds.`、`trained.` 命中 `ed.`、`systems.` 命中 `ms.`、`first.` 命中 `st.`、`research.` 命中 `ch.`、`forest.` 命中 `est.`……两个句子被粘成一句，lint / gpt / humanize / discourse 的句级统计随之失真。现要求缩写前必须是空白或开头，并补上 `u.s./u.k./u.n./e.u.` 与 `U.S.` 这类重复字母缩写。
+- **小数被当句号切开**（`polish_english` / `polish_english action=citation` / `polish_bib action=context|claims`）：`91.4%` 被切成 `91.` + `4%` —— `assess` 六句变十二句并凭空多出以 `accuracy` 开头的 `opening_repeat`，`inspectAbstract` 的 move 计数偏移，`claimCoverage` 在 `window=0` 下把 `12.5% \cite{…}` 报成未覆盖，`matchCiteContext` 直接跳过整句。新增 `splitProseSentences()`（保留小数、`Fig. 2`/`et al. [3]`/`e.g.` 等缩写与软换行），english / citation / bibcontext 三处改用；`claimCoverage` 的 `window=0` 提示改为「所在句内没有 \cite 支撑」。
+- **`polish_caption action=echo` 抢用下一张图的标签**（`lib/caption.js`）：`\label` 向后扫 500 字符不设边界，没有 `\label` 的前一张图会把下一张图的标签算到自己头上，`caption_no_label` 漏报、`stats.labeled/referenced` 虚高。现在只认同一 float 内、下一个 `\caption`/`\begin`/`\end` 之前的标签；`\label` 写在 `\caption` 之前的模板也能识别。
+- **摘要 move 占比求和漂移**：`moveShares` 两位小数四舍五入在 8 句摘要上合计 1.02；改为三位小数。
+
+### 测试与语料
+
+- `test/grammar.mjs` 58 → 71、`test/english.mjs` 58 → 62、`test/citation.mjs` 22 → 23、`test/bibcontext.mjs` 44 → 48、`test/caption.mjs` 73 → 77、`test/selftest.mjs` 15 → 17；corpus 77 → 84 条（新增 `article-choice` 家族与 its/windows/percent/caption/english 回归样本），`test/corpus.mjs` 189 → 203。
+- README / 安装说明测试数与版本号同步到 1.34.0。
+
 ## 1.33.0 — 2026-12-16
 
 修掉 `polish_stats` 与引用句检查的四处误报/漏报，并新增检验统计量写法检查；测试 30 文件 / **1458 条断言全绿**（1418 → 1458）。

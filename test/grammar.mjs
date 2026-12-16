@@ -45,6 +45,23 @@ ok('a 8-core flagged', art.findings.some(f => f.id === 'article_choice' && f.mes
 const artGood = checkGrammar('This is an apple. It is a university. We waited an hour. We used an MRI. It has an 8-core CPU.')
 ok('correct articles stay quiet', !has(artGood, 'article_choice'), JSON.stringify(artGood.findings.map(f => f.id)))
 
+// Sentence-initial A/An were never checked before the case-insensitive pass.
+const artInitial = checkGrammar('A apple is on the table. An university was founded.')
+ok('sentence-initial A apple flagged', artInitial.findings.some(f => f.id === 'article_choice' && f.message.includes('A apple')))
+ok('sentence-initial An university flagged', artInitial.findings.some(f => f.id === 'article_choice' && f.message.includes('An university')))
+
+// /juː/ and /w/ words take "a"; hyphenated compounds follow their head word.
+const artSounds = checkGrammar('A European study used a ubiquitous tool and reached a unanimous decision in a one-sided test.')
+ok('a European / ubiquitous / unanimous / one-sided stay quiet', !has(artSounds, 'article_choice'), JSON.stringify(artSounds.findings))
+const artHyphen = checkGrammar('We scheduled a hour-long meeting and a e-mail digest, then booked an X-ray.')
+ok('a hour-long flagged', artHyphen.findings.some(f => f.id === 'article_choice' && f.message.includes('hour-long')))
+ok('a e-mail flagged', artHyphen.findings.some(f => f.id === 'article_choice' && f.message.includes('e-mail')))
+ok('an X-ray is correct', !artHyphen.findings.some(f => f.id === 'article_choice' && f.message.includes('X-ray')))
+ok('plural acronyms are read by letter name', !has(checkGrammar('We ran an APIs benchmark on two GPUs and an LEDs array.'), 'article_choice'))
+ok('an GPUs is flagged', has(checkGrammar('We ran an GPUs cluster.'), 'article_choice'))
+// A bare variable "a" before a function word is not an article.
+ok('variable a and b is not an article error', !has(checkGrammar('We require that a and b are positive, where a is a scalar and a or b holds.'), 'article_choice'))
+
 /* -------------------------------------------------------------- doubled */
 const dup = checkGrammar('We tested the the model on two sets.')
 ok('doubled word flagged', dup.findings.some(f => f.id === 'doubled_word' && f.message.includes('the the')))
@@ -73,6 +90,7 @@ const CONFUSE = [
   'A large amount of samples were noisy.',
   'As shown by Smith, et al. the trend holds.',
 ]
+ok('its very nature is possessive, not it is', !has(checkGrammar('The model and its very nature matter; the method has its only weakness here.'), 'its_it_is'))
 const conf = checkGrammar(CONFUSE.join(' '))
 for (const [id, label] of [
   ['its_it_is', 'its/it\'s'], ['their_there', 'their/there'], ['then_than', 'then/than'],
@@ -105,6 +123,8 @@ ok('lowercase i flagged', has(checkGrammar('i think the model works.'), 'lowerca
 ok('i.e. is not treated as pronoun', !has(checkGrammar('We use the median, i.e. the middle run.'), 'lowercase_i'))
 ok('github casing flagged', checkGrammar('We publish code on github.').findings.some(f => f.id === 'proper_noun_case' && f.message.includes('GitHub')))
 ok('correct casing stays quiet', !has(checkGrammar('We publish code on GitHub with LaTeX and Python.'), 'proper_noun_case'))
+ok('sliding windows is not the OS name', !has(checkGrammar('We used sliding windows of length 5 and time windows of size 8.'), 'proper_noun_case'))
+ok('windows 11 is the OS name and flagged', checkGrammar('We ran the experiment on windows 11.').findings.some(f => f.id === 'proper_noun_case' && f.message.includes('Windows')))
 ok('British/American mixing flagged', has(checkGrammar('The colour map and the color bar differ.'), 'variant_mixing'))
 ok('consistent spelling stays quiet', !has(checkGrammar('The colour map and the colour bar agree.'), 'variant_mixing'))
 
@@ -113,6 +133,7 @@ const wordy = checkGrammar('In order to reduce cost we prune. Due to the fact th
 ok('wordy phrases flagged', has(wordy, 'wordy_phrase'))
 ok('wordy findings are info', wordy.findings.filter(f => f.id === 'wordy_phrase').every(f => f.severity === 'info'))
 ok('percent spacing flagged', has(checkGrammar('Accuracy rose to 91.4 % overall.'), 'unit_space'))
+ok('a percent at the start of a LaTeX comment line is not spacing', !has(checkGrammar('The table shows 90\n% a LaTeX comment line'), 'unit_space'))
 ok('plural unit flagged', has(checkGrammar('Each run takes 5 mins.'), 'unit_plural'))
 
 /* -------------------------------------------------------------- masking */

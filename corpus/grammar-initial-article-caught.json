@@ -1,0 +1,17 @@
+{
+  "id": "grammar-initial-article-caught",
+  "kind": "false-negative",
+  "probe": "grammar",
+  "rule": "article_choice",
+  "family": "article-choice",
+  "input": "A apple is on the table. An university was founded.",
+  "expected": {
+    "finds": true,
+    "includeIds": [
+      "article_choice"
+    ]
+  },
+  "why": "句首大写的 A / An 曾经因为正则大小写敏感而完全不检查；A apple、An university 必须命中。",
+  "addedIn": "v1.34",
+  "source": "v1.34 修复句首冠词漏检"
+}

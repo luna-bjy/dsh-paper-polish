@@ -30,6 +30,9 @@ ok('review with a concrete number is flagged', kinds(reviewNumber).includes('rev
 const noKeyError = inspectCitations('According to [3], accuracy proves high and reaches 91.4%.', { referenceTypes: TYPES, format: 'txt' })
 ok('citation keys are not read as measured numbers', !kinds(noKeyError).includes('review_with_number'), JSON.stringify(noKeyError.findings) + ' / ' + noKeyError.findings.map(f=>f.kind))
 
+const decimal = inspectCitations('A prior review [3] reports a gain of 91.4% on the benchmark.', { referenceTypes: TYPES, format: 'txt' })
+ok('a decimal number keeps the sentence and its excerpt intact', kinds(decimal).includes('review_with_number') && decimal.findings[0].excerpt.includes('91.4%'), JSON.stringify(decimal.findings))
+
 const yearOnly = inspectCitations('The survey [3] reported the trend in 2020.', { referenceTypes: TYPES, format: 'txt' })
 ok('a publication year is not a measured number', !kinds(yearOnly).includes('review_with_number'), JSON.stringify(yearOnly.findings))
 const locatorOnly = inspectCitations('The review [3] reported in Table 2 that methods vary.', { referenceTypes: TYPES, format: 'txt' })

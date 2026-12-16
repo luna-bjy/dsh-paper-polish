@@ -183,6 +183,32 @@ We discuss the runtime elsewhere.
 const echoTwo = captionRefEcho(ECHO_TWO, {})
 ok('multiple captions are each checked', echoTwo.stats.captions === 2 && echoTwo.stats.referenced === 1 && echoTwo.findings.some(f => f.id === 'unreferenced_caption' && f.fix.includes('tab:lat')), JSON.stringify(echoTwo.stats))
 ok('echo is advisory', echoBad.verdict === 'warn', echoBad.verdict)
+
+// A label after the NEXT caption belongs to the next float, never to this one.
+const ECHO_SCOPE = String.raw`
+\begin{figure}
+\caption{\textbf{First plot.} Accuracy across training epochs.}
+\end{figure}
+\begin{figure}
+\caption{\textbf{Second plot.} Loss across training epochs.}
+\label{fig:loss}
+\end{figure}
+We show \ref{fig:loss} in the text.
+`
+const echoScope = captionRefEcho(ECHO_SCOPE, {})
+ok('a following figure label is not stolen by the previous caption', echoScope.captions[0].label === null && echoScope.captions[1].label === 'fig:loss', JSON.stringify(echoScope.captions.map(c => c.label)))
+ok('the unlabeled first caption is still flagged', echoScope.findings.some(f => f.id === 'caption_no_label'), JSON.stringify(echoScope.findings.map(f => f.id)))
+ok('referenced count only counts the really labeled float', echoScope.stats.labeled === 1 && echoScope.stats.referenced === 1, JSON.stringify(echoScope.stats))
+
+const ECHO_LABEL_BEFORE = String.raw`
+\begin{figure}
+\label{fig:before}
+\caption{\textbf{Accuracy.} Accuracy across training epochs with a shared backbone.}
+\end{figure}
+We show \ref{fig:before} and accuracy in the text.
+`
+const echoBefore = captionRefEcho(ECHO_LABEL_BEFORE, {})
+ok('a label placed before the caption in the same float is recognised', echoBefore.captions[0].label === 'fig:before' && echoBefore.stats.referenced === 1, JSON.stringify(echoBefore.captions))
 ok('empty source is safe', captionRefEcho('').verdict === 'pass')
 lossless(echoGood, 'echo(good)')
 lossless(echoBad, 'echo(bad)')

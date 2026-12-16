@@ -36,6 +36,8 @@ const BIB = String.raw`
   ok(out.verdict === 'pass', 'mismatch severity stays low (advisory)', out.verdict)
   const short = matchCiteContext('\\cite{rain87} here.', BIB)
   ok(short.stats.checked === 0 && short.note.length > 0, 'short sentences are skipped, not judged')
+  const decimal = matchCiteContext('We leverage YOLOv8-based detection for driving scenes at 91.4% mAP \\cite{yolo24}.', BIB, { minSentenceTopics: 4 })
+  ok(decimal.stats.checked === 1, 'a decimal number does not cut the cite sentence in half', JSON.stringify(decimal.stats))
 }
 
 /* ---------------------------------------------- 16. citation density */
@@ -86,6 +88,11 @@ const BIB = String.raw`
   ok(same.stats.covered === 1, 'same-sentence cite covers the claim')
   const none = claimCoverage('We show accuracy rises.')
   ok(none.stats.claims === 0 && none.matrix.length === 0, 'clean prose yields an empty matrix')
+  const decimalCover = claimCoverage('Accuracy improves significantly by 12.5% \\cite{yolo24}.', { window: 0 })
+  ok(decimalCover.stats.sentences === 1 && decimalCover.stats.uncovered === 0, 'window=0 keeps a decimal sentence and its cite together', JSON.stringify(decimalCover.stats))
+  ok(decimalCover.findings.length === 0, 'window=0 reports no false uncovered claim', JSON.stringify(decimalCover.findings))
+  const windowZero = claimCoverage('Accuracy improves significantly by 12% without any reference.', { window: 0 })
+  ok(windowZero.findings[0]?.message.includes('所在句内'), 'window=0 message names the current sentence', JSON.stringify(windowZero.findings[0]?.message))
   ok(covered.findings.every(f => f.severity === 'low'), 'uncovered claims stay advisory', JSON.stringify(covered.findings.map(f => f.severity)))
 }
 

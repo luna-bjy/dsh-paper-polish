@@ -179,5 +179,22 @@ ok('voice is advisory', voice.verdict === 'warn', voice.verdict)
 lossless(voice, 'section voice')
 lossless(sectionVoice('', {}), 'empty voice')
 
+// ------------------------------------------- decimal-safe sentence splitting
+const SIX_DECIMALS = Array.from({ length: 6 }, (_, i) => `Model ${i + 1} reaches 91.${i + 1}% accuracy on the benchmark.`).join(' ')
+const decimalAssess = assessEnglish(SIX_DECIMALS, { format: 'txt' })
+ok('decimals do not double the sentence count', decimalAssess.stats.sentences === 6, JSON.stringify(decimalAssess.stats))
+ok('a decimal does not create a phantom opening_repeat', decimalAssess.hotspots.filter(h => h.kind === 'opening_repeat').length === 1, JSON.stringify(decimalAssess.hotspots.map(h => [h.kind, h.detail])))
+
+const DECIMAL_ABSTRACT = [
+  'Deep learning has become central to medical imaging.',
+  'However, existing methods remain limited.',
+  'We propose a detector and train it on five seeds.',
+  'Accuracy reaches 91.4% on the held-out set.',
+  'These results indicate practical value.',
+].join(' ')
+const decimalAbstract = inspectAbstract(DECIMAL_ABSTRACT, { format: 'txt', minWords: 10, maxWords: 200 })
+ok('a decimal result sentence stays one move', decimalAbstract.stats.sentences === 5 && decimalAbstract.stats.moves.method === 1 && decimalAbstract.stats.moves.result === 1, JSON.stringify(decimalAbstract.stats.moves))
+ok('decimal abstract is not missing its method move', !decimalAbstract.findings.some(f => f.id === 'move_missing'), JSON.stringify(decimalAbstract.findings.map(f => f.id)))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
