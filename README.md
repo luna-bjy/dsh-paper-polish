@@ -66,6 +66,8 @@ polish_preflight({ file: 'thesis.docx' })
 
 **边界要说清楚**：插件只对 Word 做只读体检，`polish_apply` / `polish_pipeline` 遇到 `.docx` 会直接拒绝改写并给出提示，不会写出一个看似成功但正文丢失的 Word 文件。要回填 `.docx` 请用工作区独立的 `docx-bridge.py`，或先把文档另存为文本再走润色闭环。抽取范围是 `word/document.xml` 的正文：页眉页脚、批注、脚注尾注、图片与 OMML 公式对象不进入文本流；`legacy .doc`（二进制格式）不在支持范围。文件损坏、缺 `word/document.xml`、ZIP64、加密文档、legacy `.doc`、正文为空都会返回明确错误，不会假装体检通过。
 
+格式判定统一遵循「**显式 `format` 优先于扩展名**」：给 `.txt` 传 `format: 'tex'` 就按 LaTeX 分段与保护公式，未传时才按 `.tex/.typ/.md/.txt` 推断；`.docx` 抽取后默认 `md`。`polish_apply` / `polish_diff` / `polish_translate` / `polish_pipeline` 与云端 rewrite 的段落测量都走这一规则，不会在读到文件后又把调用方声明的格式覆盖掉。
+
 ## 快照与逐段审核（P1）
 
 润色是反复的过程，所以要能回答两个问题：**“上一版是什么样”** 和 **“哪些段我已经确认过了”**。

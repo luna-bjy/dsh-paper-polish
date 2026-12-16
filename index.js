@@ -567,7 +567,7 @@ function rewriteTool(config, llm, ctx) {
           // no persisted voice: rewrite under the general academic contract
         }
         try {
-          const disc = scanDiscourse(String(input.text ?? ''), { format: detectFormat(String(args?.file ?? '')) })
+          const disc = scanDiscourse(String(input.text ?? ''), { format: detectFormat(String(args?.format ?? args?.file ?? 'txt')) })
           const mould = discourseBlock(disc)
           if (mould !== '') extra.push(mould)
         } catch {
@@ -1101,7 +1101,7 @@ function applyTool(config, ctx) {
         raw = String(args?.text ?? '')
       }
       if (raw.trim().length === 0) return { action, error: '没有内容' }
-      const format = detectFormat(source !== '' ? source : args?.format)
+      const format = args?.format !== undefined ? detectFormat(args.format) : (source !== '' ? detectFormat(source) : 'txt')
       const units = splitUnits(raw, format)
       if (action === 'batch') {
         // Rule-selected batch adoption. The decision is computed first and shown
@@ -1624,7 +1624,7 @@ function diffTool(config, ctx) {
         const wanted = sourceLabel.length > 0 ? sourceLabel : String(args.polished)
         const located = insideWorkspace(where.cwd, wanted)
         if (located.error !== undefined) return { status: 'error', error: located.error, stats: {}, ops: [], changed: false }
-        format = detectFormat(located.rel)
+        format = args?.format !== undefined ? detectFormat(args.format) : detectFormat(located.rel)
         try {
           if (before === undefined) before = await readText(located.path, exec?.signal)
         } catch (error) {
@@ -2696,7 +2696,7 @@ function translateTool(config, ctx, llm) {
         loaded = raw.trim().length === 0 ? { error: '需要 file 或 text' } : { raw, format: args?.format ?? 'txt', source: '(inline)' }
       }
       if (loaded.error !== undefined) return { status: 'error', error: loaded.error }
-      const format = detectFormat(rel !== '' ? rel : args?.format)
+      const format = loaded.format ?? 'txt'
       const sourceLang = (() => {
         const cjk = (loaded.raw.match(/[\u4e00-\u9fff]/g) ?? []).length
         const latin = (loaded.raw.match(/[A-Za-z]/g) ?? []).length

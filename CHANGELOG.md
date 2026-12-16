@@ -2,6 +2,19 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.37.0 — 2026-12-16
+
+### 修复
+
+- **显式 `format` 被文件扩展名覆盖**：`polish_apply` / `polish_diff` / `polish_translate` 与 `lib/pipeline.js` 在读到 `file` 后无条件用 `detectFormat(file)` 重算格式，调用方传的 `format` 形同虚设；`polish_rewrite` 的跨段落测量也只看文件名。现统一为「显式 `format` 优先，未传才按扩展名推断」，`.docx` 抽取后仍保持 `md` 默认。
+  - 实际后果：`notes.txt` 里写 `$$x^2$$` 并传 `format: 'tex'` 时，translate/pipeline 过去按 txt 把它当可译正文，会白跑云端改写；现在按 tex 识别为 protected 段并返回 no-op。
+  - `polish_diff` 过去无论传什么 `format` 都按扩展名走；现在显式覆盖生效，公式保护与跨度比对按调用方声明的格式执行。
+
+### 测试与文档
+
+- 新增 `test/format.mjs`（5 条断言）：挂载插件验证 apply/diff 返回显式 `format`、未传时仍推断 txt、translate 与 pipeline 在 tex 下把公式段判为 protected；全量测试 31 → **32 文件 / 1550 条断言全绿**（1545 → 1550，固定 seed 1683702560）。
+- 安装说明标题/示例目录/当前测试数同步到 1.37.0。
+
 ## 1.36.0 — 2026-12-16
 
 ### 新增
