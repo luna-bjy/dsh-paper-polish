@@ -2,6 +2,22 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.36.0 — 2026-12-16
+
+### 新增
+
+- **`.docx` / `.docm` 只读体检**（`lib/docx.js`）：凡是经由 `loadSource` 读稿件的诊断工具（`polish_scan` / `polish_lint` / `polish_grammar` / `polish_stats` / `polish_english` / `polish_report` / `polish_preflight` 等）现在可以直接吃 Word 文件，默认按 `md` 处理，不必先手动另存为文本。
+  - 用 Node 内置 `zlib` 从 ZIP 中央目录读取 `word/document.xml`，支持 deflate / stored，ZIP64、加密文档、legacy `.doc` 或损坏文件给出明确错误；设置 64 MiB 解压上限，防止异常条目吃掉内存。
+  - WordprocessingML → 文本：标题（outline level / style）映射为 `#` 行，段落一行一条，列表加 `- `，制表符/软换行保留，表格单元格文字按段落摊平；保留修订插入，跳过修订删除与域代码；XML 实体与数字字符引用解码，连续空段折叠。
+  - 只读边界：`polish_apply` / `polish_pipeline` 遇到 `.docx` 明确拒绝改写并给出替代路径（工作区 `docx-bridge.py` 或另存为文本），避免写出看似成功但正文丢失的 Word 副本。
+  - 明确不抽取的范围：页眉页脚、批注、脚注尾注、图片与 OMML 公式对象；legacy `.doc` 二进制格式不在支持范围。
+
+### 测试与文档
+
+- 新增 `test/docx.mjs`（22 条断言）：内存构造真实 ZIP（deflate + stored）与 Word XML，覆盖标题/实体/修订/域/列表/表格/中文实体、坏 ZIP、缺 `document.xml`，并挂载插件验证只读工具能读、`polish_apply` / `polish_pipeline` 拒绝改写。
+- 全量测试 30 → **31 文件 / 1545 条断言全绿**（1523 → 1545，固定 seed 1683702560）。
+- README / 安装说明 / `package.json` 描述同步到 1.36.0；README 新增「Word 文档只读体检」一节，写清支持工具、抽取规则与能力边界。
+
 ## 1.35.0 — 2026-12-16
 
 修掉图表核对、交叉引用、缩写展开与章节乱序提示的缺陷；测试 30 文件 / **1523 条断言全绿**（1500 → 1523）。

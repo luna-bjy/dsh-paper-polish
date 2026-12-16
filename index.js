@@ -34,6 +34,7 @@ import { extractFormulas } from './lib/formula.js'
 import { guardUnit, hardReasons, DEFAULT_MIN_RETENTION } from './lib/guard.js'
 import { classifyUnit, routesForUnit, routingTable, UNIT_KINDS, UNIT_LABELS } from './lib/router.js'
 import { insideWorkspace, readText, writeText } from './lib/store.js'
+import { extractDocxText, isDocxName } from './lib/docx.js'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { auditRubric, RUBRIC_IDS } from './lib/rubric.js'
@@ -183,7 +184,7 @@ function text(lines) {
 function scanTool(config, ctx) {
   return {
     name: 'polish_scan',
-    description: 'Diagnose a manuscript excerpt before or after polishing: sentence-length outliers, AI-flavoured diction, vague quantifiers without data, nominalisations, colloquial phrasing, format drift (punctuation, units, thousand separators), terminology variants, and a heuristic 0-100 score comparable between runs. Accepts inline text or a workspace file. Read-only and deterministic; formulas and code are excluded automatically, and for .tex/.typ sources the markup is stripped to running prose first so the sentence statistics mean something. Run it on the original first, then again after revision to confirm the score improved and no new high-severity issues appeared.',
+    description: 'Diagnose a manuscript excerpt before or after polishing: sentence-length outliers, AI-flavoured diction, vague quantifiers without data, nominalisations, colloquial phrasing, format drift (punctuation, units, thousand separators), terminology variants, and a heuristic 0-100 score comparable between runs. Accepts inline text or a workspace file. Read-only and deterministic; formulas and code are excluded automatically, and for .tex/.typ sources the markup is stripped to running prose first so the sentence statistics mean something. Run it on the original first, then again after revision to confirm the score improved and no new high-severity issues appeared. Also accepts .docx/.docm as read-only input: the body text is extracted with built-in zlib and mapped to Markdown-style lines, without rewriting the Word file.',
     parameters: {
       text: { type: 'string', description: 'Manuscript excerpt to diagnose (Markdown or LaTeX tolerated). Use file for a whole document.' },
       file: { type: 'string', description: 'Path relative to the session working directory.' },
@@ -970,7 +971,7 @@ function glossaryTool(config, ctx) {
 function applyTool(config, ctx) {
   return {
     name: 'polish_apply',
-    description: 'Apply rewrites to a manuscript file without ever touching the original. action=plan lists editable units (prose / heading / protected) so you know what may change; action=edit takes units [{index, text}], rejects any unit whose LaTeX/Typst/Markdown commands, formulas, labels, or link targets drifted, rejects units failing polish_check, applies the survivors, and writes a sibling .polished file plus a .polish-report review document when write=true. action=patch adopts structured patches [{id, offset, original, replacement}] from polish_gpt repair / polish_humanize deai one row at a time: adopt=[ids] keeps only those rows, reject=[ids] rolls those back, rollback=true inverts the whole set. action=batch does the same for a WHOLE CLASS at once — group the rows (groupBy=kind/tell/risk/size/section), select them with include/exclude rules plus a change-size window, preview the decision with dryRun=true, then apply; every accepted row is re-checked against the manuscript number/citation fingerprint and a row that would move a fact is rolled back and reported. Every row is re-located by its original span and the assembled text passes the fact guard. Use this instead of hand-editing a .tex file, where a stray brace is easy to introduce.',
+    description: 'Apply rewrites to a manuscript file without ever touching the original. action=plan lists editable units (prose / heading / protected) so you know what may change; action=edit takes units [{index, text}], rejects any unit whose LaTeX/Typst/Markdown commands, formulas, labels, or link targets drifted, rejects units failing polish_check, applies the survivors, and writes a sibling .polished file plus a .polish-report review document when write=true. action=patch adopts structured patches [{id, offset, original, replacement}] from polish_gpt repair / polish_humanize deai one row at a time: adopt=[ids] keeps only those rows, reject=[ids] rolls those back, rollback=true inverts the whole set. action=batch does the same for a WHOLE CLASS at once — group the rows (groupBy=kind/tell/risk/size/section), select them with include/exclude rules plus a change-size window, preview the decision with dryRun=true, then apply; every accepted row is re-checked against the manuscript number/citation fingerprint and a row that would move a fact is rolled back and reported. Every row is re-located by its original span and the assembled text passes the fact guard. Use this instead of hand-editing a .tex file, where a stray brace is easy to introduce. .docx/.docm is read-only here: the tool refuses to rewrite the binary Word file and points to the workspace docx-bridge instead.',
     parameters: {
       action: { type: 'string', required: true, enum: ['plan', 'edit', 'patch', 'batch'], description: 'Inspect units, apply whole-unit edits, adopt structured patches row-by-row, or adopt a rule-selected group of them.' },
       file: { type: 'string', description: 'Path relative to the session working directory (.tex/.typ/.md/.txt).' },
@@ -1084,6 +1085,9 @@ function applyTool(config, ctx) {
       const where = await workspaceOf(ctx, exec)
       if (where.error !== undefined) return { action, error: where.error }
       const source = String(args?.file ?? '')
+      if (isDocxName(source)) {
+        return { action, error: '插件对 .docx 只做只读体检，不改写二进制 Word 文件；体检请用 polish_lint / polish_report / polish_preflight，改写请先用工作区的 docx-bridge 或另存为文本' }
+      }
       let raw = ''
       if (source.length > 0) {
         const located = insideWorkspace(where.cwd, source)
@@ -1339,7 +1343,7 @@ function headingBefore(units, index) {
 function pipelineTool(config, ctx, llm) {
   return {
     name: 'polish_pipeline',
-    description: 'Run the whole job on one file: split into editable units, learn or load the project glossary, rewrite each prose unit through the cloud lane with the glossary and venue preset injected, refuse any unit whose commands, formulas, or facts drifted, run a cross-document terminology normalisation pass, then write a .polished copy, a .polish-report review document, and a .polish-panel HTML page for block-by-block adopt/keep decisions. The original file is never modified. Costs cloud tokens: budget is bounded by cloud.maxCalls and maxUnits, and remaining units are reported so a long paper can continue.',
+    description: 'Run the whole job on one file: split into editable units, learn or load the project glossary, rewrite each prose unit through the cloud lane with the glossary and venue preset injected, refuse any unit whose commands, formulas, or facts drifted, run a cross-document terminology normalisation pass, then write a .polished copy, a .polish-report review document, and a .polish-panel HTML page for block-by-block adopt/keep decisions. The original file is never modified. Costs cloud tokens: budget is bounded by cloud.maxCalls and maxUnits, and remaining units are reported so a long paper can continue. .docx/.docm is read-only and rejected here; use a text export or the workspace docx-bridge for Word rewrite.',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the session working directory.' },
       text: { type: 'string', description: 'Inline source when there is no file.' },
@@ -1420,6 +1424,9 @@ function pipelineTool(config, ctx, llm) {
         guard: mergedGuard,
         forbidden: mergedGuard.forbiddenKeywords,
         pipelineMaxUnits: args?.maxUnits ?? config.pipelineMaxUnits,
+      }
+      if (isDocxName(args?.file)) {
+        return { status: 'error', error: '插件对 .docx 只做只读体检，不改写二进制 Word 文件', hint: '用 polish_lint / polish_report / polish_preflight 直接体检 .docx；改写请先用 docx-bridge 或另存为文本' }
       }
       const out = await runPipeline(llm, { cwd: where.cwd }, args ?? {}, eff, exec?.signal)
       const rel = String(args?.file ?? '').trim()
@@ -1685,6 +1692,16 @@ async function loadSource(ctx, args, exec, label) {
   const located = insideWorkspace(where.cwd, source)
   if (located.error !== undefined) return { error: located.error }
   try {
+    // Word files are read-only inputs: extract the body text (headings mapped to
+    // Markdown) so every analysis tool works on .docx without a manual export.
+    if (isDocxName(located.rel)) {
+      const buffer = await readFile(located.path, { signal: exec?.signal })
+      const doc = extractDocxText(buffer)
+      if (!doc.ok) return { error: `读取 ${source} 失败：${doc.error}` }
+      if (doc.text.trim().length === 0) return { error: `读取 ${source} 失败：文档里没有可抽取的正文文本` }
+      setSource(located.rel)
+      return { raw: doc.text, format: args?.format ?? 'md', source: located.rel }
+    }
     const raw = await readText(located.path, exec?.signal)
     setSource(located.rel)
     return { raw, format: args?.format ?? detectFormat(located.rel), source: located.rel }
@@ -3403,7 +3420,7 @@ function captionBodies(text) {
 function lintTool(config, ctx) {
   return {
     name: 'polish_lint',
-    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。另按 TeXtidote 的 sh:* 规则查 LaTeX 结构：章节标题首字母大小写与句末标点、题注是否以句点结尾、\\cite/\\ref 前后间距、Figure 3/表 1 这类硬编码编号（应改 \\ref）、\\includegraphics 绝对路径、\\newpage 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词；英文另查被动语态占比（passiveLimit 可调，默认 35%，≥8 句才判）、不可比形容词（very unique）与冗余缩写（PIN number）。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。',
+    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。另按 TeXtidote 的 sh:* 规则查 LaTeX 结构：章节标题首字母大小写与句末标点、题注是否以句点结尾、\\cite/\\ref 前后间距、Figure 3/表 1 这类硬编码编号（应改 \\ref）、\\includegraphics 绝对路径、\\newpage 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词；英文另查被动语态占比（passiveLimit 可调，默认 35%，≥8 句才判）、不可比形容词（very unique）与冗余缩写（PIN number）。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。传 .docx/.docm 时只读抽取正文体检，不改写 Word 文件。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
@@ -4157,7 +4174,7 @@ function englishTool(config, ctx) {
 function preflightTool(config, ctx) {
   return {
     name: 'polish_preflight',
-    description: '投稿前一键体检：把确定性检查合成一个结论。一次调用跑 lint（写作门）、refs（交叉引用）、math（公式符号）、template（章节结构）、rubric（评分点）、trace（AI 痕迹）、grammar（英文用法），可选 bib（文献库，传 bib 路径）；统一 pass/warn/fail 与 0-100 准备度，给出阻断项与按优先级排序的待修清单。阻断策略：lint FAIL、refs 高危、bib FAIL 必阻断；math/template 的风险只在 strict=true 时阻断（记号和章节顺序可能是有意的）；rubric/trace/grammar 永远只是建议。纯本地零 token、只读，write=true 时把 Markdown 报告写到 .dsh-paper-polish/preflight-<时间>.md。',
+    description: '投稿前一键体检：把确定性检查合成一个结论。一次调用跑 lint（写作门）、refs（交叉引用）、math（公式符号）、template（章节结构）、rubric（评分点）、trace（AI 痕迹）、grammar（英文用法）、stats（统计报告），可选 bib（文献库，传 bib 路径）；统一 pass/warn/fail 与 0-100 准备度，给出阻断项与按优先级排序的待修清单。阻断策略：lint FAIL、refs 高危、bib FAIL 必阻断；math/template 的风险只在 strict=true 时阻断（记号和章节顺序可能是有意的）；rubric/trace/grammar 永远只是建议。纯本地零 token、只读，.docx/.docm 直接抽取正文体检而不改写 Word；write=true 时把 Markdown 报告写到 .dsh-paper-polish/preflight-<时间>.md。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
@@ -4292,7 +4309,7 @@ async function projectConfig(ctx, exec) {
 function reportTool(config, ctx) {
   return {
     name: 'polish_report',
-    description: '论文一键总体检（纯本地零 token，只读）：一次跑完 lint / refs / math / template / caption / bib / grammar / rubric / trace / gpt / humanize / english / scan，再加跨段落模板（polish_discourse）与图表数字核对（polish_figmatch）。与 polish_preflight 的区别是它按【单条问题】归约——所有发现统一成 severity=high→medium→low→info 的排序列表，再按「同一原因」聚成修复批次，每批标注代价（instant 可机械修 / manual 需判断 / rewrite 需改写 / evidence 需补事实）与应该调用哪个现成工具，输出「先修什么、后修什么、用什么修」的工作队列。阻断判定与 preflight 一致（只看 lint FAIL / refs 高危 / bib FAIL），不会因为启发式分数就说不许投。传 bibFile 才会跑文献库探针，传 checks 可只跑子集。原文绝不修改；write=true 时另存 .dsh-paper-polish/report-<时间>.md。',
+    description: '论文一键总体检（纯本地零 token，只读）：一次跑完 lint / refs / math / template / caption / bib / grammar / rubric / trace / gpt / humanize / english / scan，再加跨段落模板（polish_discourse）与图表数字核对（polish_figmatch）。与 polish_preflight 的区别是它按【单条问题】归约——所有发现统一成 severity=high→medium→low→info 的排序列表，再按「同一原因」聚成修复批次，每批标注代价（instant 可机械修 / manual 需判断 / rewrite 需改写 / evidence 需补事实）与应该调用哪个现成工具，输出「先修什么、后修什么、用什么修」的工作队列。阻断判定与 preflight 一致（只看 lint FAIL / refs 高危 / bib FAIL），不会因为启发式分数就说不许投。传 bibFile 才会跑文献库探针，传 checks 可只跑子集。原文绝不修改（.docx/.docm 同样只读抽取正文体检）；write=true 时另存 .dsh-paper-polish/report-<时间>.md。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },

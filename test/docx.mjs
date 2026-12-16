@@ -1,0 +1,163 @@
+/**
+ * Word (.docx) read-only extraction tests. Run with `node test/docx.mjs`.
+ *
+ * Builds real ZIP archives in memory (deflate + stored), feeds them through
+ * lib/docx.js, and mounts the plugin once against a temp workspace to prove a
+ * .docx manuscript can be linted/reported while rewrite tools refuse to touch it.
+ */
+import assert from 'node:assert/strict'
+import { deflateRawSync } from 'node:zlib'
+import { mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { extractDocxText, documentXmlToText, findZipEntry, isDocxName } from '../lib/docx.js'
+import { apply } from '../index.js'
+
+let passed = 0
+let failed = 0
+function ok(name, cond, detail = '') {
+  if (cond) { passed += 1; return }
+  failed += 1
+  console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`)
+}
+
+/* ------------------------------------------------------------- zip builder */
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n += 1) {
+    let c = n
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
+    table[n] = c >>> 0
+  }
+  return table
+})()
+function crc32(buf) {
+  let c = 0xFFFFFFFF
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xFF] ^ (c >>> 8)
+  return (c ^ 0xFFFFFFFF) >>> 0
+}
+function buildZip(entries, { method = 8 } = {}) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const { name, data } of entries) {
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8')
+    const nameBuf = Buffer.from(name, 'utf8')
+    const body = method === 8 ? deflateRawSync(raw) : raw
+    const crc = crc32(raw)
+    const lh = Buffer.alloc(30)
+    lh.writeUInt32LE(0x04034b50, 0)
+    lh.writeUInt16LE(20, 4)
+    lh.writeUInt16LE(method, 8)
+    lh.writeUInt32LE(crc, 14)
+    lh.writeUInt32LE(body.length, 18)
+    lh.writeUInt32LE(raw.length, 22)
+    lh.writeUInt16LE(nameBuf.length, 26)
+    locals.push(lh, nameBuf, body)
+    const ch = Buffer.alloc(46)
+    ch.writeUInt32LE(0x02014b50, 0)
+    ch.writeUInt16LE(20, 4)
+    ch.writeUInt16LE(20, 6)
+    ch.writeUInt16LE(method, 10)
+    ch.writeUInt32LE(crc, 16)
+    ch.writeUInt32LE(body.length, 20)
+    ch.writeUInt32LE(raw.length, 24)
+    ch.writeUInt16LE(nameBuf.length, 28)
+    ch.writeUInt32LE(offset, 42)
+    centrals.push(ch, nameBuf)
+    offset += 30 + nameBuf.length + body.length
+  }
+  const cd = Buffer.concat(centrals)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(cd.length, 12)
+  eocd.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, cd, eocd])
+}
+
+const DOC_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Introduction</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">We train a model on </w:t></w:r><w:r><w:t>five seeds</w:t></w:r><w:r><w:tab/><w:t>and evaluate it.</w:t></w:r></w:p>
+<w:p><w:r><w:t>Accuracy reaches 91.4% &amp; latency stays low.</w:t></w:r></w:p>
+<w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Methods</w:t></w:r></w:p>
+<w:p><w:r><w:t>Keep </w:t></w:r><w:ins w:id="1"><w:r><w:t>inserted</w:t></w:r></w:ins><w:del w:id="2"><w:r><w:delText>deleted</w:delText></w:r></w:del></w:p>
+<w:p><w:r><w:instrText> TOC \\o "1-3" </w:instrText><w:t>Body text after field.</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>First item</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Model</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Score</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:sectPr/>
+</w:body></w:document>`
+
+const docx = buildZip([
+  { name: 'word/document.xml', data: DOC_XML },
+  { name: '[Content_Types].xml', data: '<Types/>' },
+])
+const extracted = extractDocxText(docx)
+ok('a valid docx extracts', extracted.ok === true && extracted.error === '', JSON.stringify(extracted))
+ok('headings map from style and outline level', extracted.text.includes('# Introduction') && extracted.text.includes('## Methods'), extracted.text)
+ok('runs are joined and tabs survive', extracted.text.includes('We train a model on five seeds\tand evaluate it.'), JSON.stringify(extracted.text))
+ok('xml entities are decoded', extracted.text.includes('Accuracy reaches 91.4% & latency stays low.'), extracted.text)
+ok('tracked insertions stay and deletions are skipped', extracted.text.includes('Keep inserted') && !extracted.text.includes('deleted'), extracted.text)
+ok('field codes are skipped but their result text stays', extracted.text.includes('Body text after field.') && !extracted.text.includes('TOC'), extracted.text)
+ok('numbered paragraphs become list items', extracted.text.includes('- First item'), extracted.text)
+ok('table cell text is included', extracted.text.includes('Model') && extracted.text.includes('Score'), extracted.text)
+ok('counts are reported', extracted.paragraphs === 9 && extracted.headings === 2 && extracted.tables === 1, JSON.stringify({ p: extracted.paragraphs, h: extracted.headings, t: extracted.tables }))
+
+const stored = buildZip([{ name: 'word/document.xml', data: DOC_XML }], { method: 0 })
+ok('stored (uncompressed) entries work too', extractDocxText(stored).ok === true && extractDocxText(stored).text.includes('# Introduction'))
+ok('findZipEntry locates the document part', findZipEntry(docx, 'word/document.xml')?.method === 8)
+ok('a non-zip buffer fails with a clear error', extractDocxText(Buffer.from('not a docx')).ok === false && extractDocxText(Buffer.from('not a docx')).error.includes('ZIP'))
+const noDoc = buildZip([{ name: 'word/styles.xml', data: '<x/>' }])
+ok('a zip without document.xml fails cleanly', extractDocxText(noDoc).ok === false && extractDocxText(noDoc).error.includes('document.xml'))
+ok('isDocxName matches docx/docm only', isDocxName('paper.docx') && isDocxName('A.DOCM') && !isDocxName('paper.doc') && !isDocxName('paper.tex'))
+
+const cn = documentXmlToText('<w:body><w:p><w:r><w:t>中文摘要 &#x4E2D;文。</w:t></w:r></w:p><w:p/><w:p/><w:p><w:r><w:t>第二段</w:t></w:r></w:p></w:body>')
+ok('Chinese text and numeric entities decode; blank paragraphs collapse', cn === '中文摘要 中文。\n\n第二段', JSON.stringify(cn))
+
+/* ----------------------------------------------- mounted plugin integration */
+const workspace = await mkdtemp(join(tmpdir(), 'paper-polish-docx-'))
+const docxPaper = buildZip([{
+  name: 'word/document.xml',
+  data: `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Results</w:t></w:r></w:p>
+<w:p><w:r><w:t>We discuss about the design and accuracy reaches 50 % on the split.</w:t></w:r></w:p>
+<w:p><w:r><w:t>The the model is stable.</w:t></w:r></w:p>
+<w:p><w:r><w:t>The method is significantly better than the baseline.</w:t></w:r></w:p>
+</w:body></w:document>`,
+}])
+await writeFile(join(workspace, 'paper.docx'), docxPaper)
+
+const tools = []
+const ctx = {
+  effect: (fn) => fn(),
+  tools: { register: (definition) => { tools.push(definition); return () => {} } },
+  systemPrompt: { section: () => () => {} },
+  skills: { register: () => () => {} },
+  llm: { listProviders: () => [], listModels: async () => [], prepareCall: async () => { throw new Error('stub') } },
+  workingDirectory: { async ensure() { return workspace } },
+  get: () => undefined,
+}
+apply(ctx, { maxSentenceWords: 30 })
+const find = name => tools.find(tool => tool.name === name)
+const exec = { agent: {} }
+
+const lint = await find('polish_lint').execute({ file: 'paper.docx' }, exec)
+ok('polish_lint reads a .docx manuscript', lint.error === '' && lint.source === 'paper.docx' && lint.format === 'md', JSON.stringify({ error: lint.error, source: lint.source, format: lint.format }))
+ok('lint findings surface from the docx body', (lint.findings ?? []).some(f => f.id === 'hedge_no_data'), JSON.stringify(lint.findings?.map(f => f.id)))
+const grammar = await find('polish_grammar').execute({ file: 'paper.docx' }, exec)
+ok('polish_grammar reads a .docx manuscript', grammar.error === '' && (grammar.findings ?? []).some(f => f.id === 'discuss_about' || f.id === 'doubled_word'), JSON.stringify(grammar.findings?.map(f => f.id)))
+const report = await find('polish_report').execute({ file: 'paper.docx' }, exec)
+ok('polish_report runs its probes on a .docx manuscript', report.error === '' && (report.stats?.findings ?? 0) > 0, JSON.stringify({ error: report.error, findings: report.stats?.findings }))
+const scan = await find('polish_scan').execute({ file: 'paper.docx' }, exec)
+ok('polish_scan accepts a .docx manuscript', scan.source === 'paper.docx' && scan.format === 'md' && typeof scan.score === 'number', JSON.stringify({ source: scan.source, format: scan.format, score: scan.score }))
+
+const applyOut = await find('polish_apply').execute({ action: 'plan', file: 'paper.docx' }, exec)
+ok('polish_apply refuses to rewrite .docx and explains why', typeof applyOut.error === 'string' && applyOut.error.includes('只读'), JSON.stringify(applyOut.error))
+const pipelineOut = await find('polish_pipeline').execute({ file: 'paper.docx' }, exec)
+ok('polish_pipeline refuses .docx with a hint', pipelineOut.status === 'error' && String(pipelineOut.hint).includes('polish_report'), JSON.stringify({ status: pipelineOut.status, hint: pipelineOut.hint }))
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed > 0 ? 1 : 0)

@@ -44,11 +44,27 @@
 | `polish_versions` | 快照与逐段审核看板 | `list` 浏览历史快照（时间戳 + 改动报告）、`save` 手动快照、`restore` 回退（默认写恢复副本，`overwrite=true` 先自动快照当前内容再覆盖原件）、`states` 读看板（可按状态筛选）、`set` 批量标注 待审核/已采纳/已驳回/待重写。索引存 `.dsh-paper-polish/versions.json`，正文块存 `.dsh-paper-polish/snapshots/<sha>.txt`（按内容去重，每文件留 40 份） |
 | `polish_stats` | 统计报告体检（零 token，v1.30，v1.33 增强） | p 值（前导零、P/p 大小写、`p = 0` 错误、比较符空格，抓同一稿件混用 `0.05`/`.05` 或 `P`/`p`；带左词边界，`subgroup = .05`、`group=2` 不误读）、置信区间（`95% CI` 的 % 空格、建议方括号、区间连字符，支持 LaTeX `95\% CI`）、效应量（`d`/`r` 等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用，中英文皆可）、样本量（`n`/`N` 空格与大小写混用）、`mean ± SD` 空格、检验统计量写法（`t(28) = 2.31`、`F(2, 45)`、`r(48)`、`χ²(1)` 的自由度逗号与等号空格、`χ2`/`χ^2` 记法）、多重比较是否说明校正。`style=numeric`（默认，0.05）或 `apa`（.05）；体例建议记 info、确定错误记 warn；公式/代码/URL/`\cite` 屏蔽，但 LaTeX 斜体 `\textit{p}` 与转义百分号照常识别。只读，不改原文；已接入 preflight 与 report |
 | `polish_bib` | 文献库（.bib）体检 | 规则取自 biblint 的 `check` / `dups`：重复键、按条目类型缺必填字段、同条目字段重复、条目括号未闭合、`year` 非四位整数、页码单连字符或倒置、`author` 里写 et al、`$` 奇偶不配对、`@string` 重名、标题重复（忽略大小写/标点/虚词）；传 `tex` / `texFile` 交叉检查“`\cite` 了但库里没有”与“库里有却没人引”。只读，不改 .bib |
-| `polish_preflight` | 投稿前一键体检 | 一次调用跑 lint / refs / math / template / rubric / trace / grammar（可选 bib），统一成 `pass / warn / fail` 与 0–100 准备度；阻断只看 lint FAIL、refs 高危、bib FAIL，math/template 的风险仅 `strict=true` 才阻断；输出 `blockers` / `advisories` / 按优先级排序的 `todo`，`write=true` 落 `.dsh-paper-polish/preflight-<时间>.md` |
+| `polish_preflight` | 投稿前一键体检 | 一次调用跑 lint / refs / math / template / rubric / trace / grammar / stats（可选 bib），统一成 `pass / warn / fail` 与 0–100 准备度；阻断只看 lint FAIL、refs 高危、bib FAIL，math/template 的风险仅 `strict=true` 才阻断；输出 `blockers` / `advisories` / 按优先级排序的 `todo`，`write=true` 落 `.dsh-paper-polish/preflight-<时间>.md` |
 
 | `polish_apply` **(v1.28 新通道)** | 逐条 / 批量采纳结构化改动 | `action=patch`：吃 `polish_gpt repair` / `polish_humanize deai` 产出的 `patches[{id,offset,original,replacement}]`，`adopt=[ids]` 只采纳这些、`reject=[ids]` 只回滚这些、`rollback=true` 整套反向。`action=batch`：**按规则成组采纳**——`groupBy=kind/tell/risk/size/section`（可数组交叉）+ `includeKinds/excludeKinds/includeTells/excludeTells/includeRisk/ids/excludeIds/maxChangeChars/minChangeChars/prefer` 选择，`dryRun=true`（默认）先给「采纳 X / 跳过 Y」的分组预览与逐行 before→after，确认后才 `write`。每行按 original 逐字重定位（±64 字符内唯一匹配才动，零匹配/多匹配跳过并报 `original-mismatch` / `original-ambiguous`），每条应用后重算全文数字与引文指纹，动到事实即回滚并报 `conservation` |
 | `polish_bib` **(v1.28 扩到 7 个 action)** | 文献库体检与引用关系 | `check`（biblint 规则，同旧版）、`context`（每个 `\cite` 所在句的主题词与条目标题/关键词比对，零重合提示「可能挂错文献」）、`density`（每千词引用数、单段堆砌、引言/讨论零引用）、`freshness`（近五年占比与最早/最新/中位年份，只报分布不判该引什么）、`claims`（强主张 ↔ 邻近 cite 的覆盖矩阵与缺口）、`crosscheck`（DOI/arXiv 编号与年份、卷期页组合、URL 与 DOI 冲突的离线互校）、`verify`（接 Crossref / Semantic Scholar 在线核对标题作者年份，需 `verify:true`，无网或全失败自动降级为 crosscheck 并声明） |
 | `polish_voice` | 作者声音画像（v1.28，按项目持久化） | `refresh` 采样作者自己的稿件合成 baseline（句长分布 / 连接词分类 / 缩写习惯，跨文件按句数加权合并）；`record` 上报一次逐条采纳或否决（同一 `patchId` 幂等，只记一次的空改动被丢弃）；`derive` 从 baseline + 决策账本推出习惯短句，样本不足时只给 `low` 置信而不硬编偏好；`show` / `reset` 读写与清空。画像落 `.dsh-paper-polish/voice.json`，文件损坏时先备份 `.corrupt-<时间戳>` 再重建，绝不静默覆盖；`polish_rewrite` 会把画像与 `polish_discourse` 检出的段落模具一起注入改写契约，越用越贴本人 |
+
+## Word 文档只读体检（v1.36）
+
+Word 论文可以直接当稿件传进来，不必先手动「另存为 txt」：
+
+```
+polish_scan({ file: 'thesis.docx' })
+polish_lint({ file: 'thesis.docx' })
+polish_grammar({ file: 'thesis.docx' })
+polish_report({ file: 'thesis.docx' })
+polish_preflight({ file: 'thesis.docx' })
+```
+
+凡是经由 `loadSource` 读稿件的诊断工具都支持 `.docx` / `.docm`（默认按 `md` 处理），包括 `polish_scan` / `polish_lint` / `polish_grammar` / `polish_stats` / `polish_english` / `polish_report` / `polish_preflight` 等。抽取由 `lib/docx.js` 完成：读 ZIP 目录、用 Node 内置 `zlib` 解压 `word/document.xml`，把标题映射为 `#` 行，段落一行一条，列表与制表符/软换行保留，表格单元格文字按段落摊平；保留修订插入，跳过修订删除与域代码，XML 实体与数字字符引用正常解码。整个链路只读，零 npm 依赖。
+
+**边界要说清楚**：插件只对 Word 做只读体检，`polish_apply` / `polish_pipeline` 遇到 `.docx` 会直接拒绝改写并给出提示，不会写出一个看似成功但正文丢失的 Word 文件。要回填 `.docx` 请用工作区独立的 `docx-bridge.py`，或先把文档另存为文本再走润色闭环。抽取范围是 `word/document.xml` 的正文：页眉页脚、批注、脚注尾注、图片与 OMML 公式对象不进入文本流；`legacy .doc`（二进制格式）不在支持范围。文件损坏、缺 `word/document.xml`、ZIP64、加密文档、legacy `.doc`、正文为空都会返回明确错误，不会假装体检通过。
 
 ## 快照与逐段审核（P1）
 
