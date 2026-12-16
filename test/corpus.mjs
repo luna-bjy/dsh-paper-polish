@@ -27,6 +27,7 @@ import { lintText } from '../lib/lint.js'
 import { gptSignature } from '../lib/gpt.js'
 import { inspectMath, inspectMathProse } from '../lib/math.js'
 import { checkGrammar } from '../lib/grammar.js'
+import { checkStats } from '../lib/stats.js'
 import { lintCaption, captionRefEcho } from '../lib/caption.js'
 import { assessEnglish, sectionVoice } from '../lib/english.js'
 import { traceScore } from '../lib/trace.js'
@@ -97,6 +98,10 @@ const PROBES = {
     const g = checkGrammar(input)
     return { probe: 'grammar', verdict: g.verdict, ids: g.findings.map(f => f.id), findings: g.findings, stats: g.stats }
   },
+  stats(input) {
+    const s = checkStats(input)
+    return { probe: 'stats', verdict: s.verdict, ids: s.findings.map(f => f.id), findings: s.findings, stats: s.stats }
+  },
   caption(input) {
     const c = lintCaption(input, { kind: 'figure' })
     const e = captionRefEcho(input, {})
@@ -155,7 +160,7 @@ for (const sample of samples) {
   if (typeof sample.input !== 'string' || sample.input.trim().length === 0) problems.push('empty input')
   if (typeof sample.why !== 'string' || sample.why.length < 12) problems.push('why too short')
   if (typeof sample.source !== 'string' || sample.source.length < 6) problems.push('source too short')
-  if (sample.addedIn !== 'v1.28') problems.push(`addedIn=${sample.addedIn}`)
+  if (typeof sample.addedIn !== 'string' || !/^v\d+\.\d+(?:\.\d+)?$/.test(sample.addedIn)) problems.push(`addedIn=${sample.addedIn}`)
   if (typeof sample.family !== 'string' || sample.family === '') problems.push('missing family')
   if (typeof sample.expected !== 'object' || sample.expected === null) problems.push('expected not an object')
   if (sample.knownIssue !== undefined && !KNOWN_SET.has(sample.id)) problems.push('knownIssue without whitelist entry')

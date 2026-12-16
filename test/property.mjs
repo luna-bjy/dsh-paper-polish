@@ -8,7 +8,11 @@
  *
  * Nothing here relaxes a rule. When a property fails, the product code is wrong and
  * this file reports it as-is.
- * Run with `node test/property.mjs`   (seed via PPROP_SEED=…)
+ * Run with `node test/property.mjs`   (deterministic: fixed seed by default).
+ *   - default / `npm test`  : fixed seed 1683702560 — reproducible everywhere.
+ *   - `--random` / PPROP_RANDOM=1 : clock seed — exploratory, for nightly fuzzing.
+ *   - `PPROP_SEED=<n>`      : explicit seed — reproduce a reported failure.
+ *   - `PPROP_RUNS=<n>`      : cases per property.
  */
 import assert from 'node:assert/strict'
 import { applyPatches, invertPatches, diffPatches, locatePatch } from '../lib/patch.js'
@@ -18,7 +22,10 @@ import { lineIndex } from '../lib/lines.js'
 import { lintText } from '../lib/lint.js'
 import { checkGrammar } from '../lib/grammar.js'
 
-const SEED = Number(process.env.PPROP_SEED) || (Date.now() % 2147483647)
+const FIXED_SEED = 1683702560
+const RANDOM = process.argv.includes('--random') || process.env.PPROP_RANDOM === '1'
+const SEED = Number(process.env.PPROP_SEED) || (RANDOM ? (Date.now() % 2147483647) : FIXED_SEED)
+const SEED_SOURCE = process.env.PPROP_SEED ? 'explicit' : (RANDOM ? 'random' : 'fixed')
 const RUNS = Number(process.env.PPROP_RUNS) || 120
 
 /* ------------------------------------------------------------ rng + shrinkers */
@@ -269,6 +276,6 @@ prop('polishedPath stays inside its own directory',
 
 for (const line of results) console.log(line)
 const failed = results.filter(line => line.startsWith('FAIL')).length
-console.log(`\nseed ${SEED} · ${results.length - failed}/${results.length} properties held (${RUNS} runs each by default)`)
+console.log(`\nseed ${SEED} (${SEED_SOURCE}) · ${results.length - failed}/${results.length} properties held (${RUNS} runs each by default)`)
 console.log(`${results.length - failed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

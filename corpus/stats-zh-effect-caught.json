@@ -1,0 +1,12 @@
+{
+  "id": "stats-zh-effect-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "effect_label_mismatch",
+  "family": "stats-reporting",
+  "input": "该方法取得了大效应（d = 0.15），且具有统计学意义（p < 0.05）。",
+  "expected": { "finds": true, "includeIds": ["effect_label_mismatch"] },
+  "why": "中文「大效应」配 d = 0.15 同样矛盾；中文词没有 \\b 边界，需按「大效应」整体匹配，不能漏。",
+  "addedIn": "v1.30",
+  "source": "中文论文统计报告常见写法"
+}

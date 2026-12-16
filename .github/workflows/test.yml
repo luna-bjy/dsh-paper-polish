@@ -1,0 +1,55 @@
+name: test
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 3 * * *'   # nightly property fuzzing with fresh seeds
+
+jobs:
+  suite:
+    name: full suite (fixed seed)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Run all tests
+        run: npm test
+
+  property-fuzz:
+    name: nightly property fuzz (random)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Fuzz with a clock seed
+        run: node test/property.mjs --random
+        env:
+          PPROP_RUNS: '600'
+
+  property-matrix:
+    name: nightly property matrix (pinned seeds)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: ['1', '42', '20261216', '2147483646']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Property tests with seed ${{ matrix.seed }}
+        run: node test/property.mjs
+        env:
+          PPROP_SEED: ${{ matrix.seed }}
+          PPROP_RUNS: '400'

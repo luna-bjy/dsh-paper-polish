@@ -63,6 +63,7 @@ import { captionPrompt, lintCaption, buildCaptionMessages, captionRefEcho, CAPTI
 import { checkBib, parseBib } from './lib/bib.js'
 import { matchCiteContext, citeDensity, bibFreshness, claimCoverage, crossCheckIds, verifyMetadata } from './lib/bibcontext.js'
 import { checkGrammar } from './lib/grammar.js'
+import { checkStats } from './lib/stats.js'
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from './lib/preflight.js'
 import { assessEnglish, sectionPlan, detectSection, inspectAbstract, sectionVoice, SECTION_MOVES } from './lib/english.js'
 import { inspectCitations, inferReferenceTypes } from './lib/citation.js'
@@ -3906,6 +3907,74 @@ function grammarTool(config, ctx) {
 }
 
 /**
+ * Deterministic statistical-reporting checks (zero-token, offline, read-only).
+ * p-values, confidence intervals, effect sizes, sample sizes, multiple-testing
+ * disclosure — style advice is info, unambiguous errors are warn.
+ */
+function statsTool(config, ctx) {
+  return {
+    name: 'polish_stats',
+    description: '统计报告体检：零 token、纯本地、只读。检查 p 值写法（前导零、大小写 P/p、p = 0 的错误、比较符空格，并抓出同一稿件混用 0.05/.05 或 P/p）、置信区间（95% CI 的 % 空格、建议方括号、区间连字符）、效应量（d/r 与等号空格、标签与数值矛盾如 large 配 d=0.2、η² 记法混用）、样本量（n/N 空格与大小写混用）、mean ± SD 空格、以及多重比较是否说明校正。数学公式、代码、URL 与 \\cite 键内部自动屏蔽。严格区分体例建议（info）与确定错误（warn）；style=numeric（默认，0.05）或 apa（.05）；原文绝不修改。',
+    parameters: {
+      file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
+      text: { type: 'string', description: 'Inline source instead of a file.' },
+      style: { type: 'string', enum: ['numeric', 'apa'], description: "Leading-zero convention: 'numeric' (default, p < 0.05) or 'apa' (p < .05). Mixed forms are always flagged." },
+      limit: { type: 'integer', description: 'Max findings returned; default 80.' },
+      format: { type: 'string', description: 'Override format detection (tex/typ/md/txt).' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          verdict: { type: 'string', enum: ['pass', 'warn'] },
+          style: { type: 'string', enum: ['numeric', 'apa'] },
+          stats: { type: 'object', additionalProperties: true },
+          findings: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              severity: { type: 'string', enum: ['warn', 'info'] },
+              line: { type: 'integer' },
+              excerpt: { type: 'string' },
+              message: { type: 'string' },
+              fix: { type: 'string' },
+            },
+          } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+          source: { type: 'string' },
+          format: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render: (_args, v) => {
+        if (v.error !== undefined && v.error !== '') return text([`STATS: ${v.error}`])
+        const st = v.stats ?? {}
+        const f = st.findings ?? {}
+        const badge = { pass: '✓ PASS', warn: '⚠ WARN' }[v.verdict] ?? v.verdict
+        const mark = { warn: '⚠', info: '·' }
+        return text([
+          `${badge} — 统计报告体检 · ${v.source ?? ''} · 体例 ${v.style ?? 'numeric'}`,
+          `p 值 ${st.pValues ?? 0} · 区间 ${st.ciCount ?? 0} · 效应量 ${st.effectCount ?? 0} · WARN ${f.warn ?? 0} / INFO ${f.info ?? 0}`,
+          ...(v.findings ?? []).slice(0, 30).map(x => `  ${mark[x.severity] ?? '·'} ${x.line ? `行${x.line} ` : ''}[${x.id}] ${x.message}${x.fix ? ` → ${x.fix}` : ''}`),
+          v.omitted ? `… 另有 ${v.omitted} 条未列出` : '',
+          v.note,
+        ])
+      },
+    },
+    async execute(args, exec) {
+      const loaded = await loadSource(ctx, args, exec, 'STATS')
+      if (loaded.error !== undefined) {
+        return { ok: false, verdict: 'pass', style: 'numeric', stats: {}, findings: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
+      }
+      const out = checkStats(loaded.raw, { limit: args?.limit ?? 80, style: args?.style ?? 'numeric' })
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+    },
+  }
+}
+
+/**
  * English academic writing coach: paragraph- and section-level advice beyond
  * the sentence-level grammar / lint / GPT scanners.
  */
@@ -4621,6 +4690,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(captionTool(cfg, ctx, ctx.llm))), 'paper-polish: polish_caption tool')
   ctx.effect(() => ctx.tools.register(withSanitize(bibTool(cfg, ctx))), 'paper-polish: polish_bib tool')
   ctx.effect(() => ctx.tools.register(withSanitize(grammarTool(cfg, ctx))), 'paper-polish: polish_grammar tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(statsTool(cfg, ctx))), 'paper-polish: polish_stats tool')
   ctx.effect(() => ctx.tools.register(withSanitize(preflightTool(cfg, ctx))), 'paper-polish: polish_preflight tool')
   ctx.effect(() => ctx.tools.register(withSanitize(reportTool(cfg, ctx))), 'paper-polish: polish_report tool')
   ctx.effect(() => ctx.tools.register(withSanitize(discourseTool(cfg, ctx))), 'paper-polish: polish_discourse tool')

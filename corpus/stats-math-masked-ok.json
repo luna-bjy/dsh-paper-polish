@@ -1,0 +1,12 @@
+{
+  "id": "stats-math-masked-ok",
+  "kind": "false-positive",
+  "probe": "stats",
+  "rule": "p_equals_zero",
+  "family": "stats-reporting",
+  "input": "Under the null, let $p = 0$ and solve $p < 0.001$ numerically; we report the estimate in equation (2).",
+  "expected": { "finds": false },
+  "why": "公式环境里的 p = 0 是数学定义，不是报告的 p 值，不能被当成 p=0 错误。",
+  "addedIn": "v1.30",
+  "source": "lib/stats.js blankProtected 公式屏蔽"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "stats-p-equals-zero-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "p_equals_zero",
+  "family": "stats-reporting",
+  "input": "The difference was significant (p = 0.000) after the intervention.",
+  "expected": { "finds": true, "includeIds": ["p_equals_zero"] },
+  "why": "p 值不可能精确为 0，写成 p = 0.000 是确定错误，必须报 warn。",
+  "addedIn": "v1.30",
+  "source": "APA 7 / Nature 报告规范"
+}

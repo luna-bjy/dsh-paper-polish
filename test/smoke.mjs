@@ -208,17 +208,17 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts thirty-three tools, one section, one skill', () => {
+await record('mounts thirty-four tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
     'polish_discourse', 'polish_english', 'polish_figmatch', 'polish_glossary', 'polish_gpt', 'polish_grammar',
     'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math', 'polish_models', 'polish_pipeline',
     'polish_preflight', 'polish_queue', 'polish_refs', 'polish_report', 'polish_review', 'polish_rewrite',
-    'polish_rubric', 'polish_scan', 'polish_template', 'polish_trace', 'polish_translate', 'polish_versions',
-    'polish_vocab', 'polish_voice',
+    'polish_rubric', 'polish_scan', 'polish_stats', 'polish_template', 'polish_trace', 'polish_translate',
+    'polish_versions', 'polish_vocab', 'polish_voice',
   ])
-  assert.equal(tools.length, 33)
-  assert.equal(new Set(tools.map(tool => tool.name)).size, 33, 'tool names must be unique')
+  assert.equal(tools.length, 34)
+  assert.equal(new Set(tools.map(tool => tool.name)).size, 34, 'tool names must be unique')
   assert.equal(new Set(tools.map(tool => tool.effect?.id).filter(Boolean)).size, 0, 'no tool may declare an effect id')
   assert.equal(sections.length, 1)
   assert.equal(sections[0].name, 'paper-polish:loop')
@@ -249,6 +249,17 @@ await record('grammar flags an article error and renders the verdict', async () 
   const out = await tool.execute({ text: 'This is a apple. We used a MRI.' }, {})
   assert.equal(out.verdict, 'warn')
   assert.ok(out.findings.some(f => f.id === 'article_choice'), JSON.stringify(out.findings))
+  assert.equal(out.error, '')
+  const rendered = tool.output.render({}, out)
+  assert.match(rendered[0].text, /WARN/, rendered[0].text.slice(0, 120))
+})
+
+await record('stats flags a p-value error and renders the verdict', async () => {
+  const tool = tools.find(t => t.name === 'polish_stats')
+  const out = await tool.execute({ text: 'The result was significant (p<.05). The effect was large (d = 0.2). P = 0.000.' }, {})
+  assert.equal(out.verdict, 'warn')
+  assert.ok(out.findings.some(f => f.id === 'p_equals_zero'), JSON.stringify(out.findings))
+  assert.ok(out.findings.some(f => f.id === 'effect_label_mismatch'), JSON.stringify(out.findings))
   assert.equal(out.error, '')
   const rendered = tool.output.render({}, out)
   assert.match(rendered[0].text, /WARN/, rendered[0].text.slice(0, 120))

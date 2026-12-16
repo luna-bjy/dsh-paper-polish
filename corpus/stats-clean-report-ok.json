@@ -1,0 +1,12 @@
+{
+  "id": "stats-clean-report-ok",
+  "kind": "false-positive",
+  "probe": "stats",
+  "rule": "ci_spacing",
+  "family": "stats-reporting",
+  "input": "The improvement was significant, p < 0.01, with a 95% CI [0.12, 0.34] and a large effect, d = 0.95. Scores were 5.2 ± 1.3.",
+  "expected": { "finds": false },
+  "why": "规范写法（前导零、95% CI、方括号区间、大效应配大 d、± 空格）必须整段放行，不能把干净统计报告判成有问题。",
+  "addedIn": "v1.30",
+  "source": "test/stats.mjs cleanNumeric 样本"
+}

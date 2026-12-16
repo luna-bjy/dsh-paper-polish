@@ -1,0 +1,12 @@
+{
+  "id": "stats-effect-label-caught",
+  "kind": "false-negative",
+  "probe": "stats",
+  "rule": "effect_label_mismatch",
+  "family": "stats-reporting",
+  "input": "We observed a large effect, d = 0.2, across all conditions.",
+  "expected": { "finds": true, "includeIds": ["effect_label_mismatch"] },
+  "why": "标签称 large 但 d = 0.2 实际是小效应，这种自相矛盾是审稿会挑的硬伤，必须抓。",
+  "addedIn": "v1.30",
+  "source": "Cohen 效应量基准"
+}
