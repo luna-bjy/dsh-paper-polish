@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.42.0 — 2026-12-16
+
+### 修复
+
+- **审计看板把 `.docx` 当 UTF-8 文本直读**：`collectRoundAudit()` 原先在面板 `POST /paper-polish/api/report` 路径上 `readFile(abs, 'utf8')`，与工具层的只读抽取不一致；最近读过 Word 稿的会话会在看板上扫到乱码。现在工具层与面板共用 `readLocatedSource()`，`.docx` / `.docm` 一律走 `lib/docx.js` 抽取，格式默认 `md` 且显式 `format` 仍优先。
+- **`polish_diff htmlFile` 可把 HTML 写进 `.docx` 文件名**：工具层现在拒绝 `.docx` / `.docm` 对照页路径并给出 docx-bridge 提示；底层 `lib/store.js writeText()` 同时拒绝任何 Word 后缀的文本写入，避免后续新工具重新引入同类伪 Word 文件。
+- **底层库仍可被绕过**：`lib/pipeline.js runPipeline()` 与 `lib/versions.js snapshotFile()` / `restoreSnapshot()` 也补上与工具层一致的 docx 拒绝。后台 runner、直接库调用或旧队列任务都无法再把抽取出的正文写成伪 Word 或文本快照。
+
+### 测试与文档
+
+- `test/docx.mjs` 36 → **41 条断言**：新增看板 Word 测量、diff HTML 写回拒绝、底层 pipeline/versions 写保护；`test/files.mjs` 12 → **13 条断言**：新增 `writeText()` 拒绝 Word 后缀且不落文件。
+- 全量测试 32 套件 / **1572 条断言全绿**（1566 → 1572，固定 seed 1683702560）。
+- README Word 章节、安装说明与 package.json 同步到 1.42.0。
+
 ## 1.41.0 — 2026-12-16
 
 ### 修复

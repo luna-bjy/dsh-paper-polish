@@ -36,7 +36,7 @@ import { classifyUnit, routesForUnit, routingTable, UNIT_KINDS, UNIT_LABELS } fr
 import { insideWorkspace, readText, writeText } from './lib/store.js'
 import { extractDocxText, isDocxName } from './lib/docx.js'
 import { readdir, readFile } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { auditRubric, RUBRIC_IDS } from './lib/rubric.js'
 import { checkRefs, REF_KINDS } from './lib/refs.js'
 import { traceScore } from './lib/trace.js'
@@ -1724,13 +1724,16 @@ function diffTool(config, ctx) {
         const where = await workspaceOf(ctx, exec)
         if (where.cwd !== undefined) {
           const located = insideWorkspace(where.cwd, String(args.htmlFile))
-          if (located.error === undefined) {
+          if (located.error !== undefined) {
+            out.error = located.error
+          } else if (isDocxName(located.rel)) {
+            out.status = 'error'
+            out.error = docxWriteError('polish_diff', located.rel)
+          } else {
             const html = `<!doctype html><meta charset="utf-8"><title>润色改动对照</title><style>body{font:15px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:24px;color:#1a1d24}del{background:#ffe3e3;text-decoration:line-through}ins{background:#e3f6e9;text-decoration:none}.formula{display:inline-block;background:#eef2ff;border:1px solid #c7d2fe;border-radius:6px;padding:0 6px;font-family:ui-monospace,Consolas,monospace}.diff-cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}.col{border:1px solid #dfe3ea;border-radius:10px;padding:12px}.body{white-space:pre-wrap}.formula-register{margin-top:20px;border-top:2px solid #dfe3ea;padding-top:12px}.formula-register ul{list-style:none;padding:0}.formula-register li{display:flex;gap:8px;align-items:baseline;padding:4px 0;flex-wrap:wrap}.formula-register code{font-family:ui-monospace,Consolas,monospace;background:#f4f6fb;padding:2px 6px;border-radius:6px}.tag{font-size:12px;color:#5b6473}.changed code{background:#ffe3e3}.ln{margin-left:auto;font-size:12px;color:#5b6473}</style><h1>${escapeAttribute(out.source)} 改动对照</h1><p class="sub">${out.summary}</p>${out.sideHtml ?? renderSideBySideHtml(String(before ?? ''), String(after ?? ''), options)}`
             const saved = await writeText(located.path, html)
             if (saved.ok) out.htmlPath = located.path
             else out.error = `写入失败：${saved.error}`
-          } else {
-            out.error = located.error
           }
         } else {
           out.error = where.error
@@ -1740,6 +1743,29 @@ function diffTool(config, ctx) {
       return out
     },
   }
+}
+
+/**
+ * Read a located file, with .docx/.docm going through the read-only extractor.
+ * Both the tool layer and the dashboard measurement path use this one reader, so
+ * a Word file can never be decoded as UTF-8 in one of the two paths.
+ * @param {{path: string, rel: string}} located - workspace-checked path.
+ * @param {string} file - label used in error messages.
+ * @param {string} [format] - explicit format from the caller.
+ * @param {AbortSignal} [signal] - cancellation.
+ * @returns {Promise<{ raw: string, format: string, source: string }|{ error: string }>} text or refusal.
+ */
+async function readLocatedSource(located, file, format, signal) {
+  // Word files are read-only inputs: extract the body text (headings mapped to
+  // Markdown) so every analysis tool works on .docx without a manual export.
+  if (isDocxName(located.rel)) {
+    const buffer = signal === undefined ? await readFile(located.path) : await readFile(located.path, { signal })
+    const doc = extractDocxText(buffer)
+    if (!doc.ok) return { error: `读取 ${file} 失败：${doc.error}` }
+    if (doc.text.trim().length === 0) return { error: `读取 ${file} 失败：文档里没有可抽取的正文文本` }
+    return { raw: doc.text, format: format ?? 'md', source: located.rel }
+  }
+  return { raw: await readText(located.path, signal), format: format ?? detectFormat(located.rel), source: located.rel }
 }
 
 /** Read a manuscript from file or inline text for the file-scoped tools. */
@@ -1754,23 +1780,10 @@ async function loadSource(ctx, args, exec, label) {
   if (where.error !== undefined) return { error: where.error }
   const located = insideWorkspace(where.cwd, source)
   if (located.error !== undefined) return { error: located.error }
-  try {
-    // Word files are read-only inputs: extract the body text (headings mapped to
-    // Markdown) so every analysis tool works on .docx without a manual export.
-    if (isDocxName(located.rel)) {
-      const buffer = await readFile(located.path, { signal: exec?.signal })
-      const doc = extractDocxText(buffer)
-      if (!doc.ok) return { error: `读取 ${source} 失败：${doc.error}` }
-      if (doc.text.trim().length === 0) return { error: `读取 ${source} 失败：文档里没有可抽取的正文文本` }
-      setSource(located.rel)
-      return { raw: doc.text, format: args?.format ?? 'md', source: located.rel }
-    }
-    const raw = await readText(located.path, exec?.signal)
-    setSource(located.rel)
-    return { raw, format: args?.format ?? detectFormat(located.rel), source: located.rel }
-  } catch (error) {
-    return { error: `读取 ${source} 失败：${String(error?.message ?? error)}` }
-  }
+  const loaded = await readLocatedSource(located, source, args?.format, exec?.signal).catch(error => ({ error: `读取 ${source} 失败：${String(error?.message ?? error)}` }))
+  if (loaded.error !== undefined) return loaded
+  setSource(located.rel)
+  return loaded
 }
 
 /** Escape one line for embedding in HTML text. */
@@ -3180,10 +3193,12 @@ async function collectRoundAudit(cwd, config, options = {}) {
     const label = options.label ?? '(inline)'
     loaded = { raw: options.text, source: label, format: options.format ?? detectFormat(label) }
   } else if (typeof options.file === 'string' && options.file.length > 0) {
-    const abs = resolve(cwd, options.file)
-    if (abs !== cwd && !abs.startsWith(cwd + sep)) return { error: '文件不在工作区内' }
+    const located = insideWorkspace(cwd, options.file)
+    if (located.error !== undefined) return { error: located.error }
     try {
-      loaded = { raw: await readFile(abs, 'utf8'), source: options.file, format: options.format ?? detectFormat(options.file) }
+      const found = await readLocatedSource(located, options.file, options.format)
+      if (found.error !== undefined) return { error: found.error }
+      loaded = found
     } catch (error) {
       return { error: `读取 ${options.file} 失败：${String(error?.message ?? error)}` }
     }

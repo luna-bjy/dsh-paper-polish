@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { extractDocxText, documentXmlToText, findZipEntry, isDocxName } from '../lib/docx.js'
 import { enqueue } from '../lib/queue.js'
+import { restoreSnapshot, snapshotFile } from '../lib/versions.js'
+import { runPipeline } from '../lib/pipeline.js'
 import { apply } from '../index.js'
 
 let passed = 0
@@ -132,6 +134,7 @@ const docxPaper = buildZip([{
 await writeFile(join(workspace, 'paper.docx'), docxPaper)
 
 const tools = []
+const routes = []
 const ctx = {
   effect: (fn) => fn(),
   tools: { register: (definition) => { tools.push(definition); return () => {} } },
@@ -139,7 +142,7 @@ const ctx = {
   skills: { register: () => () => {} },
   llm: { listProviders: () => [], listModels: async () => [], prepareCall: async () => { throw new Error('stub') } },
   workingDirectory: { async ensure() { return workspace } },
-  get: () => undefined,
+  get: (name) => (name === 'webServer' ? { register: (route) => { routes.push(route); return () => {} } } : undefined),
 }
 apply(ctx, { maxSentenceWords: 30 })
 const find = name => tools.find(tool => tool.name === name)
@@ -154,6 +157,11 @@ const report = await find('polish_report').execute({ file: 'paper.docx' }, exec)
 ok('polish_report runs its probes on a .docx manuscript', report.error === '' && (report.stats?.findings ?? 0) > 0, JSON.stringify({ error: report.error, findings: report.stats?.findings }))
 const scan = await find('polish_scan').execute({ file: 'paper.docx' }, exec)
 ok('polish_scan accepts a .docx manuscript', scan.source === 'paper.docx' && scan.format === 'md' && typeof scan.score === 'number', JSON.stringify({ source: scan.source, format: scan.format, score: scan.score }))
+
+const panelRes = { statusCode: 0, headers: {}, body: '', setHeader(key, value) { this.headers[key] = value }, end(body) { this.body = body } }
+await routes[0].handler({ method: 'POST', url: '/paper-polish/api/report' }, panelRes)
+const panelPayload = JSON.parse(panelRes.body)
+ok('dashboard measures the last Word file through the read-only extractor', panelRes.statusCode === 200 && panelPayload.data?.source === 'paper.docx' && panelPayload.data?.format === 'md', JSON.stringify({ status: panelRes.statusCode, source: panelPayload.data?.source, format: panelPayload.data?.format, error: panelPayload.error }))
 
 const applyOut = await find('polish_apply').execute({ action: 'plan', file: 'paper.docx' }, exec)
 ok('polish_apply refuses to rewrite .docx and explains why', typeof applyOut.error === 'string' && applyOut.error.includes('只读'), JSON.stringify(applyOut.error))
@@ -184,6 +192,9 @@ ok('polish_diff accepts inline before plus an explicit .docx polished path', inl
 const explicitDocxDiff = await find('polish_diff').execute({ file: 'diff.docx', polished: 'diff.polished.docx', view: 'summary' }, exec)
 ok('polish_diff accepts a .docx file plus an explicit polished path', explicitDocxDiff.status === 'ok' && explicitDocxDiff.changed === true && explicitDocxDiff.source === 'diff.docx', JSON.stringify({ status: explicitDocxDiff.status, changed: explicitDocxDiff.changed, source: explicitDocxDiff.source, error: explicitDocxDiff.error }))
 
+const htmlIntoDocx = await find('polish_diff').execute({ before: originalText, after: 'Accuracy reaches 92.0% (revised).', htmlFile: 'diff-panel.docx', view: 'summary' }, exec)
+ok('polish_diff refuses to write its HTML page into a .docx name', htmlIntoDocx.status === 'error' && String(htmlIntoDocx.error).includes('伪 Word') && htmlIntoDocx.htmlPath === undefined, JSON.stringify({ status: htmlIntoDocx.status, error: htmlIntoDocx.error, htmlPath: htmlIntoDocx.htmlPath }))
+
 /* ------------------------------------------- no fake Word files from writers */
 const humanizeWrite = await find('polish_humanize').execute({ action: 'deai', file: 'paper.docx', write: true }, exec)
 ok('polish_humanize refuses to write a .humanized.docx text file', String(humanizeWrite.error).includes('只做只读') && humanizeWrite.path === '', JSON.stringify({ error: humanizeWrite.error, path: humanizeWrite.path }))
@@ -203,11 +214,19 @@ ok('polish_queue rejects .docx before the background pipeline', queueEnqueue.sta
 const libQueue = await enqueue({ llm: {}, cwd: workspace, cfg: {} }, { files: ['paper.docx'], autoStart: false })
 ok('queue library rejects .docx so retry cannot bypass the guard', libQueue.ok === false && String(libQueue.hint).includes('docx-bridge'), JSON.stringify({ ok: libQueue.ok, error: libQueue.error, hint: libQueue.hint }))
 
+const libPipeline = await runPipeline({}, { cwd: workspace }, { file: 'paper.docx', write: true }, {})
+ok('pipeline library rejects .docx before reading binary text', libPipeline.status === 'error' && String(libPipeline.hint).includes('docx-bridge'), JSON.stringify(libPipeline))
+
 const versionSave = await find('polish_versions').execute({ action: 'save', file: 'paper.docx' }, exec)
 ok('polish_versions refuses to save a text snapshot for .docx', String(versionSave.error).includes('不保存文本快照'), JSON.stringify(versionSave))
 
 const versionRestore = await find('polish_versions').execute({ action: 'restore', file: 'paper.docx', snapshotId: 'whatever' }, exec)
 ok('polish_versions refuses to restore text into a .docx', String(versionRestore.error).includes('不保存文本快照'), JSON.stringify(versionRestore))
+
+const libSnapshot = await snapshotFile(workspace, 'paper.docx', 'extracted text', { source: 'bypass-attempt' })
+ok('snapshot library rejects .docx so no caller can bypass the versions guard', libSnapshot.ok === false && String(libSnapshot.error).includes('docx-bridge'), JSON.stringify(libSnapshot))
+const libRestore = await restoreSnapshot(workspace, 'paper.docx', 'whatever', { overwrite: true })
+ok('restore library rejects .docx before reading or writing any binary', libRestore.ok === false && String(libRestore.error).includes('docx-bridge'), JSON.stringify(libRestore))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

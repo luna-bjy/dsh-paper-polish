@@ -10,6 +10,7 @@ import { detectFormat, splitUnits, maskInline, restore, applyUnits, compareSpans
 import { renderPanel, panelFromRewrite } from '../lib/panel.js'
 import { runPipeline } from '../lib/pipeline.js'
 import { forgetCatalog } from '../lib/cloud.js'
+import { exists, writeText } from '../lib/store.js'
 import { resolveConfig } from '../index.js'
 
 /** Each test group gets its own throwaway workspace, mirroring the real layout. */
@@ -254,6 +255,15 @@ await record('polish_apply patch action adopts and rolls back single patches', a
   assert.equal(back.error, '', JSON.stringify(back).slice(0, 240))
   assert.equal(back.value, src, 'rollback must restore the exact original')
   assert.match(applyTool.output.render({}, adopted)[0].text, /patch\(/)
+})
+
+await record('store never writes plain text into a Word filename', async () => {
+  const cwd = await scratch('store-guard')
+  const target = join(cwd, 'fake.docx')
+  const written = await writeText(target, 'not a Word file')
+  assert.equal(written.ok, false, JSON.stringify(written))
+  assert.match(written.error, /docx-bridge|\.docx/)
+  assert.equal(await exists(target), false, 'a rejected write must not leave a file behind')
 })
 
 let failed = 0
