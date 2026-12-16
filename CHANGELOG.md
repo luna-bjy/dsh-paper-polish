@@ -2,6 +2,19 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.32.0 — 2026-12-16
+
+元数据在线核验加缓存、修正前几版遗留的文档数字漂移；测试 30 文件 / **1418 条断言全绿**。
+
+### 改进
+
+- **`polish_bib action=verify` 缓存**：`verifyMetadata` 接受调用方持有的 `cache` 对象（键 `provider:doi`，值远端标题/年份/作者），成功查到的 DOI 在插件实例内复用，重复核验不再联网；stats 新增 `cacheHits`，note 标注缓存命中。`polish_bib` 新增 `refresh=true` 强制清空缓存重查。测试用假 fetch 计数验证第二次调用零网络、缓存隔离、命中计数。
+- **文档数字同步**：`polish_report` 探针 13→14、`polish_preflight` 检查 8→9、`polish_audit` 复用 7→8 项（均为 v1.30 加 `polish_stats` 后遗留的过时描述），README / package.json description / 安装说明同步。
+
+### 说明
+
+- 工作区独立工具 `D:/hongdui/docx-bridge.py` 收紧分段：首段短、无句末标点、无数字的无样式文本判为「文档题名」并锁定，不再当可回填正文；自检 9/9。
+
 ## 1.31.0 — 2026-12-16
 
 修掉 corpus 里最后一条 knownIssue 误报；测试 30 文件 / **1414 条断言全绿**。

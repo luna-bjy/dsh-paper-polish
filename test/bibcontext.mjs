@@ -127,6 +127,20 @@ const BIB = String.raw`
   // entries without doi are skipped, not guessed
   const noDoi = await verifyMetadata(String.raw`@misc{b, title={No doi at all}}`, { verify: true, fetchImpl: async () => ({ ok: true, json: async () => ({ message: {} }) }) })
   ok(noDoi.stats.candidates === 0 && noDoi.stats.skippedNoDoi === 1, 'entries without DOI are skipped', JSON.stringify(noDoi.stats))
+  // cache: repeated verification of the same DOI reuses metadata, no second fetch
+  const cache = {}
+  let fetches = 0
+  const countedFetch = async () => { fetches += 1; return { ok: true, json: async () => ({ message: { title: ['Real-time object detection with deep convolutional neural networks'], issued: { 'date-parts': [[2022]] }, author: [{ family: 'Smith' }, { family: 'Doe' }] } }) } }
+  const c1 = await verifyMetadata(bib1, { verify: true, fetchImpl: countedFetch, cache })
+  const fetchesAfter1 = fetches
+  const c2 = await verifyMetadata(bib1, { verify: true, fetchImpl: countedFetch, cache })
+  ok(fetchesAfter1 === 1 && fetches === 1, 'second verify makes no network call', `fetches=${fetches}`)
+  ok(c1.stats.cacheHits === 0 && c2.stats.cacheHits === 1, 'cacheHits counted on reuse', JSON.stringify({ a: c1.stats.cacheHits, b: c2.stats.cacheHits }))
+  ok(c2.note.includes('缓存命中'), 'note mentions cache reuse', c2.note)
+  // a fresh cache object must not reuse entries (isolation)
+  const fetches2 = { n: 0 }
+  const c3 = await verifyMetadata(bib1, { verify: true, fetchImpl: async () => { fetches2.n += 1; return { ok: true, json: async () => ({ message: {} }) } }, cache: {} })
+  ok(fetches2.n === 1 && c3.stats.cacheHits === 0, 'separate cache does not leak', JSON.stringify(fetches2))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

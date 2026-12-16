@@ -19,7 +19,7 @@
 | `polish_grammar` | 英文语法与用法体检（零 token） | 规则型检查：冠词 a/an（含 `an MRI` / `an 8-core` 的发音规则）、重复词、its/it's 与 their/there、then/than、affect/effect、lead/led、comprised of、discuss about、emphasize on、although…but、because…so、标点空格（跳过 e.g./Fig./`\cite` 键名）、小写 i、专名大小写（GitHub/LaTeX/Python）、英式美式混用、冗词短语、单位写法（`10 %`、`5 mins`）；公式/代码/URL 与 `\cite{a,b}` 内部自动屏蔽；只到 warn/info，不做需要词表的 agreement 猜测 |
 | `polish_english` | 英文学术写作教练（零 token） | `assess`：段落/章节层建议——段内连续同词开头、句长过于均匀、名词化密度、缩写首次未展开、段落主题漂移、Methods/Results 时态一致性（Table/Figure 的现在时陈述豁免）、相邻段落衔接，并按检测到的 IMRaD 章节核对必备 move；`plan`：返回该章节的 move 清单与英文起句模板；`sections`：列可用章节。0–100 分与待改全为 advisory，不阻断、不改原文 |
 
-| `polish_report` | **一键总体检（v1.28）** | 一次跑完 13 个零 token 探针（lint / refs / math / template / caption / bib / grammar / rubric / trace / gpt / humanize / english / scan）再加跨段落与图表数字核对，把**每一条问题**归约成统一行 `{probe, rule, severity, line, message, fix, cost}`，按 high→medium→low→info 排序；同因问题聚成**修复批次**，每批给出条数、行号、代价分级（`instant` 可机械修 / `manual` 需判断 / `rewrite` 需改写 / `evidence` 需补事实）与「该调用哪个现成工具」。阻断判定与 `polish_preflight` 完全一致，两者永不互相打脸；探针抛错只降级为一条说明，不会让整份报告失败；`write=true` 落 `.dsh-paper-polish/report-<时间>.md` |
+| `polish_report` | **一键总体检（v1.28）** | 一次跑完 14 个零 token 探针（lint / refs / math / template / caption / bib / grammar / stats / rubric / trace / gpt / humanize / english / scan）再加跨段落与图表数字核对，把**每一条问题**归约成统一行 `{probe, rule, severity, line, message, fix, cost}`，按 high→medium→low→info 排序；同因问题聚成**修复批次**，每批给出条数、行号、代价分级（`instant` 可机械修 / `manual` 需判断 / `rewrite` 需改写 / `evidence` 需补事实）与「该调用哪个现成工具」。阻断判定与 `polish_preflight` 完全一致，两者永不互相打脸；探针抛错只降级为一条说明，不会让整份报告失败；`write=true` 落 `.dsh-paper-polish/report-<时间>.md` |
 | `polish_discourse` | 跨段落 AI 痕迹（v1.28） | 单段探针看不见的分布模式：`closer-monotony`（连续多段同一收尾句式）、`tail-hedge-repetition`（`…, underscoring its potential` 类拔高尾巴）、`transition-spam`（每段都以同一转折词开头）、`bridge-streak`、`opening-monotony`、`uniform-paragraphs` / `uniform-length`（节奏/段长方差过小）、`loop-paraphrase`（相邻段近义重写，Jaccard 配对，只说冗余不做抄袭判断）。一律「占比 + 最小段数」双条件，样本不足自动降级 low 并写进 `limitations`；公式/`\cite`/代码先屏蔽再算结构骨架 |
 | `polish_figmatch` | 正文数字 ↔ 图表数字（v1.28） | 抽出每个 figure/table 的题注与表体数值，比对引用它的正文句子：`absent`（正文有数、图表无数）、`drift`（40% vs 35%）、`ambiguity`（0.4 倍 / 40% / 40 个百分点同值异义）、`unit`（单位不同族）、`direction`（正文称降而表内首末值升）、`dangling`（引用了源里不存在的图表）、`unmatched`（无法唯一配对）。配对先按**量纲分桶**（百分比只与百分比、倍数只与倍数、带单位量只与带单位量），一句里两个量也能各自核对，且每一对同量纲配对都单独判定；不确定对应关系就报 unmatched 而不是编造冲突；`\cite` 键、年份、章节号、`$公式$` 与 LaTeX 转义 `\%` 全部正确处理；每个图表最多 3 条 |
 
@@ -480,7 +480,7 @@ LanguageTool 那种“2000+ 条语法规则”本质是词表 + 词性标注，�
 
 到 v1.18 插件有 27 个工具，但用户真正想问的只有一句“能不能投”。此前得分别调 lint、refs、math、template、rubric、trace、grammar、bib，再自己把八套结论词（pass/warn/fail、clean/warn/risk、分数、empty）对齐——这一步现在由 `polish_preflight` 负责：
 
-- **一次调用跑完 8 项确定性检查**，`checks` 可只跑子集；传 `bib` 才跑文献库
+- **一次调用跑完 9 项确定性检查**（lint / refs / math / template / rubric / trace / grammar / stats / bib），`checks` 可只跑子集；传 `bib` 才跑文献库
 - **统一结论**：`pass / warn / fail` + 0–100 准备度（阻断 −12、建议 −2，纯算术、可解释）
 - **阻断策略是刻意收窄的**：只有 lint FAIL（机械硬伤会排出坏 PDF）、refs 高危（断链/重标签是错内容）、bib FAIL（重复键/未闭合直接编译失败）算阻断；math 的未定义符号、template 的章节顺序默认只算建议——这两类经常是有意为之，默认阻断会变成“狼来了”；`strict=true` 可把它们升级为阻断
 - **输出可执行**：`blockers` / `advisories` / 按优先级排序的 `todo`，每条带行号与修法；`write=true` 落一份 Markdown 报告
@@ -504,7 +504,7 @@ v1.19 的 `polish_preflight` 还只是一个独立工具；这版把它接进已
 
 v1.20 把 preflight 接进面板后发现一个浪费：面板每 3 秒重测时，lint / refs / math / template / rubric / trace / grammar 会被审计与 preflight 各算一遍。`runPreflight` 现在接受 `precomputed`——调用方把**已经测过的**扫描结果直接交进来，只补没测的那几项：
 
-- `polish_audit` / 面板的一次测量复用 7 项（lint、refs、math、template、rubric、trace、grammar），只有新增的模板/语法检查各算一次；`stats.preflightReused` 记录复用数，smoke 断言面板确实 ≥5
+- `polish_audit` / 面板的一次测量复用 8 项（lint、refs、math、template、rubric、trace、grammar、stats），只有新增的检查各算一次；`stats.preflightReused` 记录复用数，smoke 断言面板确实 ≥5
 - `polish_pipeline(write=true)` 复用刚跑过的 lint 结果，不再为交付门重跑一次
 - 独立调用 `polish_preflight` 行为不变；复用是可选参数，不会改变归约规则与阻断策略
 - 面板复用的是工作区感知版的 refs（带 `files` 交叉检查），所以看板结论可能比独立 preflight 更完整，这是刻意保留的差异

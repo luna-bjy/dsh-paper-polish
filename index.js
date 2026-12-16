@@ -3681,9 +3681,12 @@ function captionTool(config, ctx, llm) {
  * Rule set follows biblint's `check` / `dups` (Kingsford-Group/biblint).
  */
 function bibTool(config, ctx) {
+  // Caller-owned cache: successful DOI lookups are reused across verify calls
+  // in the same plugin instance. `refresh=true` clears it for a fresh check.
+  const verifyCache = {}
   return {
     name: 'polish_bib',
-    description: 'BibTeX 文献库体检：零 token、纯本地、只读（联网核验除外，需显式开启）。action=check 按 biblint 规则做确定性检查——重复键、缺必填字段、字段重复、括号未闭合、year 非四位整数、页码单连字符/倒置、author 写 et al、$ 奇偶不配对、@string 重名、标题重复，并可交叉核对正文 \\cite 键。action=context 把每个 \\cite 所在句的主题词与条目标题/关键词比对，零重合提示"可能挂错文献"。action=density 按章节统计每千词引用数，单段堆 ≥6 个引用键或引言/讨论段零引用时告警。action=freshness 给出近五年占比与最早/最新/中位年份——只报告分布，不凭年份断言缺经典。action=claims 把强断言词（与 polish_lint 同一词表）映射到邻近 cite，输出覆盖矩阵与缺口清单。action=crosscheck 做 DOI/arXiv/卷期页离线互校：DOI 格式、arXiv 编号与年份一致性、卷期页组合合理性、URL 与 DOI 冲突。action=verify 接 Crossref/Semantic Scholar 在线核对标题/作者/年份（需网络授权；无网或全部失败时自动降级为 crosscheck 的离线检查）。除 verify 外全部零 token，只报告不改文件。',
+    description: 'BibTeX 文献库体检：零 token、纯本地、只读（联网核验除外，需显式开启）。action=check 按 biblint 规则做确定性检查——重复键、缺必填字段、字段重复、括号未闭合、year 非四位整数、页码单连字符/倒置、author 写 et al、$ 奇偶不配对、@string 重名、标题重复，并可交叉核对正文 \\cite 键。action=context 把每个 \\cite 所在句的主题词与条目标题/关键词比对，零重合提示"可能挂错文献"。action=density 按章节统计每千词引用数，单段堆 ≥6 个引用键或引言/讨论段零引用时告警。action=freshness 给出近五年占比与最早/最新/中位年份——只报告分布，不凭年份断言缺经典。action=claims 把强断言词（与 polish_lint 同一词表）映射到邻近 cite，输出覆盖矩阵与缺口清单。action=crosscheck 做 DOI/arXiv/卷期页离线互校：DOI 格式、arXiv 编号与年份一致性、卷期页组合合理性、URL 与 DOI 冲突。action=verify 接 Crossref/Semantic Scholar 在线核对标题/作者/年份（需网络授权；无网或全部失败时自动降级为 crosscheck 的离线检查），成功查到的 DOI 元数据在实例内缓存、重复核验不重复联网，refresh=true 可强制刷新。除 verify 外全部零 token，只报告不改文件。',
     parameters: {
       action: { type: 'string', enum: ['check', 'context', 'density', 'freshness', 'claims', 'crosscheck', 'verify'], description: 'check（默认）biblint 规则体检；context 引用语境匹配；density 引用密度分布；freshness 年份分布；claims 主张—引文覆盖矩阵；crosscheck 标识符离线互校；verify 在线元数据核验（需网络）。' },
       file: { type: 'string', description: 'Path to the .bib file, relative to the working directory.' },
@@ -3701,6 +3704,7 @@ function bibTool(config, ctx) {
       timeoutMs: { type: 'integer', description: 'Per-request timeout for action=verify; default 9000.' },
       maxVerify: { type: 'integer', description: 'Max entries verified online per call; default 10.' },
       mailto: { type: 'string', description: 'Contact e-mail for Crossref polite pool; optional.' },
+      refresh: { type: 'boolean', description: 'For action=verify: clear the cached DOI metadata before this call.' },
     },
     output: {
       schema: {
@@ -3816,6 +3820,9 @@ function bibTool(config, ctx) {
       if (action === 'claims') return { ...claimCoverage(tex, { window: args?.window, limit: args?.limit }), action, ...common }
       if (action === 'crosscheck') return { ...crossCheckIds(loaded.raw, { nowYear: args?.nowYear, limit: args?.limit }), action, ...common }
       if (action === 'verify') {
+        if (args?.refresh === true) {
+          for (const k of Object.keys(verifyCache)) delete verifyCache[k]
+        }
         const out = await verifyMetadata(loaded.raw, {
           verify: args?.verify === true,
           provider: args?.provider,
@@ -3824,6 +3831,7 @@ function bibTool(config, ctx) {
           mailto: args?.mailto,
           nowYear: args?.nowYear,
           limit: args?.limit,
+          cache: verifyCache,
         })
         return { ...out, action, ...common }
       }
