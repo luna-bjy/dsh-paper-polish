@@ -159,5 +159,23 @@ ok('polish_apply refuses to rewrite .docx and explains why', typeof applyOut.err
 const pipelineOut = await find('polish_pipeline').execute({ file: 'paper.docx' }, exec)
 ok('polish_pipeline refuses .docx with a hint', pipelineOut.status === 'error' && String(pipelineOut.hint).includes('polish_report'), JSON.stringify({ status: pipelineOut.status, hint: pipelineOut.hint }))
 
+/* ------------------------------------- read-only Word diff and guard checks */
+const wordXml = (text) => `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`
+const originalText = 'The model reaches 91.4% on the split. YOLOv8 detects defects.'
+const revisedText = 'The proposed model reaches 95.0% on the split. YOLOv8 detects defects.'
+await writeFile(join(workspace, 'diff.docx'), buildZip([{ name: 'word/document.xml', data: wordXml(originalText) }]))
+await writeFile(join(workspace, 'diff.polished.docx'), buildZip([{ name: 'word/document.xml', data: wordXml(revisedText) }]))
+await writeFile(join(workspace, 'lonely.docx'), buildZip([{ name: 'word/document.xml', data: wordXml(originalText) }]))
+
+const docxDiff = await find('polish_diff').execute({ file: 'diff.docx', view: 'all' }, exec)
+ok('polish_diff compares a .docx with its .polished.docx sibling', docxDiff.status === 'ok' && docxDiff.changed === true && docxDiff.format === 'md', JSON.stringify({ status: docxDiff.status, changed: docxDiff.changed, format: docxDiff.format, error: docxDiff.error }))
+ok('polish_diff renders both sides of the Word change', String(docxDiff.unified).includes('91.4%') && String(docxDiff.unified).includes('95.0%') && String(docxDiff.inlineHtml).includes('95.0%'), String(docxDiff.unified).slice(0, 200))
+
+const docxGuard = await find('polish_check').execute({ beforeFile: 'diff.docx', afterFile: 'diff.polished.docx' }, exec)
+ok('polish_check reads Word files and catches number drift', docxGuard.verdict === 'fail' && (docxGuard.violations ?? []).some(v => v.kind === 'number_lost'), JSON.stringify({ verdict: docxGuard.verdict, violations: docxGuard.violations?.map(v => v.kind), note: docxGuard.note }))
+
+const lonelyDiff = await find('polish_diff').execute({ file: 'lonely.docx', view: 'summary' }, exec)
+ok('polish_diff explains a missing .polished.docx sibling', lonelyDiff.status === 'error' && String(lonelyDiff.error).includes('lonely.polished.docx'), JSON.stringify({ status: lonelyDiff.status, error: lonelyDiff.error }))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

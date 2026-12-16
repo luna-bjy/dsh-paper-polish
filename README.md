@@ -9,10 +9,10 @@
 | 工具 | 作用 | 关键输出 |
 |---|---|---|
 | `polish_scan` | 诊断稿子 | 超长句、AI 味套话（中英词库 140+ 条）、无数据支撑的程度词、名词化、口语、标点/单位/千分位/小数位漂移、术语多写法、“通过…使…”缺主语、句长单调、句首重复、被动密度；0–100 启发式分 |
-| `polish_check` | 改稿守恒校验 | `pass / warn / fail`；数值、引用标记、专名、主张强度的多重集差分；保留率、改动比例、长度比、分数变化、逐句对齐表；`strict:true` 走段落守卫（公式/假设/阈值） |
+| `polish_check` | 改稿守恒校验 | `pass / warn / fail`；数值、引用标记、专名、主张强度的多重集差分；保留率、改动比例、长度比、分数变化、逐句对齐表；`strict:true` 走段落守卫（公式/假设/阈值）；可用 `beforeFile` / `afterFile` 直接对照两份稿子，`.docx` 走只读正文抽取 |
 | `polish_vocab` | 学术替换词库 | 口语→书面、名词化→动词、套话→平实表述、连接词组，7 个章节的句式骨架 |
 | `polish_math` | 数学静态检查（只告警） | 变量未定义、同一符号两义、大小写混用、单位族混用（mm vs m、K vs °C）、下标与求和起点不一致、花括号/环境不闭合、`\label`–`\eqref` 断链与重号；全部带行号，绝不自动改公式 |
-| `polish_diff` | 改动 Diff 视图 | 词级增删高亮（`<del>/<ins>`）、unified 文本、左右两栏 HTML、独立公式清单；**公式不参与文字 diff**，可写出自包含对照页 |
+| `polish_diff` | 改动 Diff 视图 | 词级增删高亮（`<del>/<ins>`）、unified 文本、左右两栏 HTML、独立公式清单；**公式不参与文字 diff**，可写出自包含对照页；`file` 传 `.docx` 时自动与 `*.polished.docx` 对照 |
 | `polish_humanize` | 让稿子读起来像人写 | 六维人味指标＋0–100 人味分（节奏 CV／句首多样性／证据锚定／词表套话／立场限定／段落同形）＋ GPT 句式第 7 维；逐行「怎么改」处方；`action=deai` 零 token 本地改写，每处改动后重验数字集合·引文键·公式字节·锁定短语，任一变化即回滚该处；GPT 句式分 ≥40 时 `rewrite` 自动切 `degpt` 模式 |
 | `polish_gpt` | 专治英文 GPT「不像人」的**句子构造**（非单词） | `detect`：0–100 GPT 句式分 + 逐句命中 + 密度，识别双破折号插入语、`not just X, but Y`、`not only … but also`、`A, B, and C` 三项排比、`…, thereby underscoring/enabling …` 分词拔高尾句、`But why? The answer is …` 自问自答、`plays a pivotal role`、`a testament to`、`in the realm of`、`By leveraging X, we …`、无灵主语+拔高动词、句长过于均匀；`prescribe`：每类命中给「改法」处方（结构类绝不自动删）；`repair`：零 token 确定性 pass，只做绝不改事实的结构修复（` — `→逗号、同义反复 `each and every`→`each`、整块删句首空转引子），逐处重验数字/公式/引文/锁定短语，动到即回滚 |
 | `polish_lint` | 交付前机械写作门（零 token） | `verdict = pass / warn / fail` + `findings[]` + `todos[]`：LaTeX 裸 `% _ & #`（先屏蔽 `$...$` 与 equation/align 等公式环境，公式内不误报）、全角标点混入拉丁句、双空格/标点前空格/括号内空格/em-dash 写法、叠句点与缺句末标点、引用标记 `[ 12 ]`/`models[12]`/`et al`、LaTeX 结构（标题首字母大小写与句末标点、题注句点、`\cite` 前后间距、`Figure 3`/`表 1` 硬编码编号应改 `\ref`、`\includegraphics` 绝对路径、`\newpage` 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词、英文被动语态占比（`passiveLimit` 可调，默认 35%）、不可比形容词（very unique）、冗余缩写（PIN number））、无数字支撑的强断词、复用 `gptSignature` 的句式门、可读性年级；判定守「信号≠证据、看共现」；`polish_pipeline(write=true)` 自动过门，`polish_audit` 出「交付前写作门」段 |
@@ -67,6 +67,8 @@ polish_preflight({ file: 'thesis.docx' })
 **边界要说清楚**：插件只对 Word 做只读体检，`polish_apply` / `polish_pipeline` 遇到 `.docx` 会直接拒绝改写并给出提示，不会写出一个看似成功但正文丢失的 Word 文件。要回填 `.docx` 请用工作区独立的 `docx-bridge.py`，或先把文档另存为文本再走润色闭环。抽取范围是 `word/document.xml` 的正文：页眉页脚、批注、脚注尾注、图片与 OMML 公式对象不进入文本流；`legacy .doc`（二进制格式）不在支持范围。文件损坏、缺 `word/document.xml`、ZIP64、加密文档、legacy `.doc`、正文为空都会返回明确错误，不会假装体检通过。
 
 格式判定统一遵循「**显式 `format` 优先于扩展名**」：给 `.txt` 传 `format: 'tex'` 就按 LaTeX 分段与保护公式，未传时才按 `.tex/.typ/.md/.txt` 推断；`.docx` 抽取后默认 `md`。`polish_apply` / `polish_diff` / `polish_translate` / `polish_pipeline` 与云端 rewrite 的段落测量都走这一规则，不会在读到文件后又把调用方声明的格式覆盖掉。
+
+回填后的 Word 稿也能闭环核对：`polish_diff({ file: 'paper.docx' })` 直接比较 `paper.docx` 与 `paper.polished.docx`（`docx-bridge` 的默认输出名），`polish_check({ beforeFile: 'paper.docx', afterFile: 'paper.polished.docx' })` 用同一份正文做数字、引用标记与专名守恒判定。两者都只抽取正文、不改写二进制文件；也可以用 `after` / `afterFile` 明确指定另一份稿子。
 
 ## 快照与逐段审核（P1）
 

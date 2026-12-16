@@ -262,14 +262,34 @@ function stripMarkup(source) {
     .replace(/[ \t]{2,}/g, ' ')
 }
 
+/** A schema-valid failure for comparison tools that cannot load their inputs. */
+function comparisonFailure(message) {
+  return {
+    verdict: 'fail', metrics: {}, violations: [{ kind: 'source', detail: message }],
+    advisories: [], table: [], reasons: [], flagged: false, retry: false, note: message,
+  }
+}
+
+/** Read one side of a before/after comparison, including read-only Word files. */
+async function readComparisonText(ctx, exec, file, format, label) {
+  const loaded = await loadSource(ctx, {
+    file: String(file),
+    ...(format === undefined ? {} : { format }),
+  }, exec, label)
+  if (loaded.error !== undefined) return { error: `读取 ${file} 失败：${loaded.error}` }
+  return { text: loaded.raw, format: loaded.format }
+}
+
 /** The revision guard tool. */
 function checkTool(config, ctx) {
   return {
     name: 'polish_check',
-    description: 'Guard a revision: align the original excerpt with the polished rewrite and verify that numbers, citation markers, named entities, term variants, and claim strength survived. Returns verdict pass/warn/fail with retention, change ratio, length ratio, score delta, and a sentence-level alignment table. A fail means lost or invented facts — restore them before showing the user anything. Run it after every small batch, and let polish_rewrite run it for you automatically.',
+    description: 'Guard a revision: align the original excerpt with the polished rewrite and verify that numbers, citation markers, named entities, term variants, and claim strength survived. Pass before/after text, or beforeFile/afterFile paths (including .docx/.docm, read through the same text extractor as the lint tools). Returns verdict pass/warn/fail with retention, change ratio, length ratio, score delta, and a sentence-level alignment table. A fail means lost or invented facts — restore them before showing the user anything. Run it after every small batch, and let polish_rewrite run it for you automatically.',
     parameters: {
-      before: { type: 'string', required: true, description: 'Original text exactly as it was before the batch edit.' },
-      after: { type: 'string', required: true, description: 'Rewritten text to validate against `before`.' },
+      before: { type: 'string', description: 'Original text exactly as it was before the batch edit.' },
+      after: { type: 'string', description: 'Rewritten text to validate against `before`.' },
+      beforeFile: { type: 'string', description: 'Path to the original file instead of inline `before`; .docx/.docm is read-only body text.' },
+      afterFile: { type: 'string', description: 'Path to the revised file instead of inline `after`; .docx/.docm is read-only body text.' },
       maxRows: { type: 'integer', description: `Alignment rows to return; default ${config.tableRows}.` },
       maxChangeRatio: { type: 'number', description: `Ratio above which a batch counts as over-rewritten; default ${config.maxChangeRatio}.` },
       minRetention: { type: 'number', description: `Retention floor (0-1); below it the batch fails. Default ${config.guard.minRetention} in strict mode, 0.35 otherwise.` },
@@ -309,8 +329,27 @@ function checkTool(config, ctx) {
     },
     async execute(args, exec) {
       let eff = withPreset(config, args?.preset)
-      const before = String(args?.before ?? '')
-      const after = String(args?.after ?? '')
+      let before = typeof args?.before === 'string' ? args.before : undefined
+      let after = typeof args?.after === 'string' ? args.after : undefined
+      let sourceFormat = args?.format
+      if (args?.beforeFile !== undefined && String(args.beforeFile).trim() !== '') {
+        const original = await readComparisonText(ctx, exec, args.beforeFile, sourceFormat, 'CHECK-BEFORE')
+        if (original.error !== undefined) return comparisonFailure(original.error)
+        before = original.text
+        sourceFormat ??= original.format
+      }
+      if (args?.afterFile !== undefined && String(args.afterFile).trim() !== '') {
+        const revised = await readComparisonText(ctx, exec, args.afterFile, sourceFormat, 'CHECK-AFTER')
+        if (revised.error !== undefined) return comparisonFailure(revised.error)
+        after = revised.text
+        sourceFormat ??= revised.format
+      }
+      if (before === undefined || after === undefined) {
+        return comparisonFailure('需要 before/after 文本，或 beforeFile/afterFile 路径；两侧都必须提供')
+      }
+      before = String(before)
+      after = String(after)
+      const guardFormat = sourceFormat ?? 'tex'
       if (args?.strict === true) {
         const where = await workspaceOf(ctx, exec)
         if (where.cwd !== undefined) {
@@ -318,7 +357,7 @@ function checkTool(config, ctx) {
           const merged = mergeRules(eff, loadedRules.rules)
           eff = { ...eff, guard: merged, forbidden: merged.forbiddenKeywords }
         }
-        const outcome = guardUnit(before, after, args?.format ?? 'tex', {
+        const outcome = guardUnit(before, after, guardFormat, {
           minRetention: args?.minRetention ?? eff.guard.minRetention,
           maxChangeRatio: args?.maxChangeRatio ?? eff.maxChangeRatio,
           protectedPhrases: eff.guard.protectedPhrases,
@@ -1572,7 +1611,7 @@ function mathTool(config, ctx) {
 function diffTool(config, ctx) {
   return {
     name: 'polish_diff',
-    description: 'Show exactly what a polishing pass changed: word-level add/delete highlights for prose, and formulas pulled out into their own register so maths can never be silently edited. Give before/after text, or a source file plus its .polished sibling written by polish_apply / polish_pipeline. Returns a unified text view, an inline HTML highlight, and a two-column HTML view ready for a review page. Read-only.',
+    description: 'Show exactly what a polishing pass changed: word-level add/delete highlights for prose, and formulas pulled out into their own register so maths can never be silently edited. Give before/after text, or a source file plus its .polished sibling written by polish_apply / polish_pipeline / docx-bridge. .docx/.docm files are read through the same text extractor as the lint tools, so a Word original can be compared with its .polished.docx sibling without touching either binary. Returns a unified text view, an inline HTML highlight, and a two-column HTML view ready for a review page. Read-only.',
     parameters: {
       before: { type: 'string', description: 'Original text (or use file).' },
       after: { type: 'string', description: 'Polished text (or use polished file).' },
@@ -1616,7 +1655,7 @@ function diffTool(config, ctx) {
       const view = ['all', 'unified', 'inline', 'side-by-side', 'summary'].includes(args?.view) ? args.view : 'all'
       let before = args?.before
       let after = args?.after
-      let format = args?.format ?? 'tex'
+      let format = args?.format !== undefined ? detectFormat(args.format) : undefined
       const sourceLabel = String(args?.file ?? '')
       if (sourceLabel.length > 0 || args?.polished !== undefined) {
         const where = await workspaceOf(ctx, exec)
@@ -1624,25 +1663,24 @@ function diffTool(config, ctx) {
         const wanted = sourceLabel.length > 0 ? sourceLabel : String(args.polished)
         const located = insideWorkspace(where.cwd, wanted)
         if (located.error !== undefined) return { status: 'error', error: located.error, stats: {}, ops: [], changed: false }
-        format = args?.format !== undefined ? detectFormat(args.format) : detectFormat(located.rel)
-        try {
-          if (before === undefined) before = await readText(located.path, exec?.signal)
-        } catch (error) {
-          return { status: 'error', error: `读取 ${wanted} 失败：${String(error?.message ?? error)}`, stats: {}, ops: [], changed: false }
+        let primary = null
+        if (before === undefined) {
+          primary = await readComparisonText(ctx, exec, located.rel, format, 'DIFF-BEFORE')
+          if (primary.error !== undefined) return { status: 'error', error: primary.error, stats: {}, ops: [], changed: false }
+          before = primary.text
         }
+        format ??= primary?.format ?? detectFormat(located.rel)
         if (after === undefined) {
           const sibling = insideWorkspace(where.cwd, polishedPath(located.rel))
-          if (sibling.error === undefined) {
-            try {
-              after = await readText(sibling.path, exec?.signal)
-            } catch {
-              return { status: 'error', error: `未找到润色副本 ${sibling.rel}，请先跑 polish_apply/polish_pipeline(write=true)`, stats: {}, ops: [], changed: false }
-            }
-          } else {
-            return { status: 'error', error: '需要 after 或存在的 .polished 文件', stats: {}, ops: [], changed: false }
+          if (sibling.error !== undefined) return { status: 'error', error: '需要 after 或存在的 .polished 文件', stats: {}, ops: [], changed: false }
+          const revised = await readComparisonText(ctx, exec, sibling.rel, format, 'DIFF-AFTER')
+          if (revised.error !== undefined) {
+            return { status: 'error', error: `未找到或无法读取润色副本 ${sibling.rel}：${revised.error}`, stats: {}, ops: [], changed: false }
           }
+          after = revised.text
         }
       }
+      format ??= 'tex'
       const options = { format }
       const result = wordDiff(String(before ?? ''), String(after ?? ''), options)
       const out = {

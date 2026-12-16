@@ -2,6 +2,23 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.38.0 — 2026-12-16
+
+### 新增
+
+- **Word 回填稿只读 Diff**：`polish_diff(file='paper.docx')` 现在走与体检工具相同的正文抽取链路，自动对比 `paper.docx` 与 `paper.polished.docx`（`docx-bridge` 的默认产物名），输出 unified / 行内高亮 / 双栏 HTML 与公式清单；两个二进制文件都不改写。
+- **`polish_check` 文件对照**：新增 `beforeFile` / `afterFile` 参数，可对照两份文本或 `.docx` / `.docm` 正文（也可一侧文件、一侧内联文本），继续用原有守恒判定抓数字丢失/新增、专名丢失与 claim 强度变化；`strict` 模式下 `format` 由抽取结果或显式参数决定，默认 `md` / `tex` 不再被扩展名误猜。
+
+### 修复
+
+- `polish_diff` 过去对 `.docx` 直接按文本读取二进制，结果是无意义的乱码；现在明确抽取正文，缺 `*.polished.docx` 时给出带完整文件名的错误提示。
+
+### 测试与文档
+
+- `test/docx.mjs` 22 → **26 条断言**：构造真实 `.docx` 与 `.polished.docx`，验证 diff 输出 `format=md`、两侧数值都出现在渲染里、check 抓到 91.4%→95.0% 的 `number_lost`，以及缺副本时的提示。
+- 全量测试 32 套件 / **1554 条断言全绿**（1550 → 1554，固定 seed 1683702560）。
+- README 工具表与 Word 章节、安装说明、package.json 同步到 1.38.0。
+
 ## 1.37.0 — 2026-12-16
 
 ### 修复
