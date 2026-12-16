@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.39.0 — 2026-12-16
+
+### 修复
+
+- **`polish_diff` 的 `polished` 参数语义写反**（`index.js`）：文档说它是润色文件路径，实现却把它当原件读取，再去找 `*.polished.polished.*`，所以 `before` 内联 + `polished` 路径必然报文件不存在。现改为 `polished` 只作为 after 来源，支持 `before` 内联 + `polished`、`file` + 显式 `polished`、`file` + 默认兄弟文件三种组合；只有 `polished` 而没有原件时明确报错，不再产生奇怪的双后缀路径。文件后缀仍可用 `.docx` / `.txt` 等任意受支持类型，默认兄弟规则保持不变。
+
+### 测试与文档
+
+- `test/format.mjs` 5 → 7、`test/docx.mjs` 26 → 28：新增 before 内联 + polished 文本、file + 显式 polished 文本、before 内联 + polished `.docx`、file + 显式 polished `.docx` 四组回归。
+- 全量测试 32 套件 / **1558 条断言全绿**（1554 → 1558，固定 seed 1683702560）。
+- README 工具表与 Word 章节写清 `polished` 的三种用法，安装说明、package.json 同步到 1.39.0。
+
 ## 1.38.0 — 2026-12-16
 
 ### 新增

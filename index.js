@@ -1611,7 +1611,7 @@ function mathTool(config, ctx) {
 function diffTool(config, ctx) {
   return {
     name: 'polish_diff',
-    description: 'Show exactly what a polishing pass changed: word-level add/delete highlights for prose, and formulas pulled out into their own register so maths can never be silently edited. Give before/after text, or a source file plus its .polished sibling written by polish_apply / polish_pipeline / docx-bridge. .docx/.docm files are read through the same text extractor as the lint tools, so a Word original can be compared with its .polished.docx sibling without touching either binary. Returns a unified text view, an inline HTML highlight, and a two-column HTML view ready for a review page. Read-only.',
+    description: 'Show exactly what a polishing pass changed: word-level add/delete highlights for prose, and formulas pulled out into their own register so maths can never be silently edited. Give before/after text, a source file plus its .polished sibling (written by polish_apply / polish_pipeline / docx-bridge), or an inline `before` plus an explicit `polished` path. .docx/.docm files are read through the same text extractor as the lint tools, so a Word original can be compared with its .polished.docx sibling without touching either binary. Returns a unified text view, an inline HTML highlight, and a two-column HTML view ready for a review page. Read-only.',
     parameters: {
       before: { type: 'string', description: 'Original text (or use file).' },
       after: { type: 'string', description: 'Polished text (or use polished file).' },
@@ -1656,29 +1656,49 @@ function diffTool(config, ctx) {
       let before = args?.before
       let after = args?.after
       let format = args?.format !== undefined ? detectFormat(args.format) : undefined
-      const sourceLabel = String(args?.file ?? '')
-      if (sourceLabel.length > 0 || args?.polished !== undefined) {
+      let primaryFormat = undefined
+      let revisedFormat = undefined
+      const fileLabel = String(args?.file ?? '')
+      const polishedLabel = args?.polished !== undefined ? String(args.polished) : ''
+      let fileLocated = null
+      let polishedLocated = null
+      if (fileLabel !== '' || polishedLabel !== '') {
         const where = await workspaceOf(ctx, exec)
         if (where.error !== undefined) return { status: 'error', error: where.error, stats: {}, ops: [], changed: false }
-        const wanted = sourceLabel.length > 0 ? sourceLabel : String(args.polished)
-        const located = insideWorkspace(where.cwd, wanted)
-        if (located.error !== undefined) return { status: 'error', error: located.error, stats: {}, ops: [], changed: false }
-        let primary = null
+        if (fileLabel !== '') {
+          fileLocated = insideWorkspace(where.cwd, fileLabel)
+          if (fileLocated.error !== undefined) return { status: 'error', error: fileLocated.error, stats: {}, ops: [], changed: false }
+        }
+        if (polishedLabel !== '') {
+          polishedLocated = insideWorkspace(where.cwd, polishedLabel)
+          if (polishedLocated.error !== undefined) return { status: 'error', error: polishedLocated.error, stats: {}, ops: [], changed: false }
+        }
         if (before === undefined) {
-          primary = await readComparisonText(ctx, exec, located.rel, format, 'DIFF-BEFORE')
+          if (fileLocated === null) {
+            return { status: 'error', error: '需要 before 或 file 才能与 polished 对照', stats: {}, ops: [], changed: false }
+          }
+          const primary = await readComparisonText(ctx, exec, fileLocated.rel, format, 'DIFF-BEFORE')
           if (primary.error !== undefined) return { status: 'error', error: primary.error, stats: {}, ops: [], changed: false }
           before = primary.text
+          primaryFormat = primary.format
         }
-        format ??= primary?.format ?? detectFormat(located.rel)
         if (after === undefined) {
-          const sibling = insideWorkspace(where.cwd, polishedPath(located.rel))
-          if (sibling.error !== undefined) return { status: 'error', error: '需要 after 或存在的 .polished 文件', stats: {}, ops: [], changed: false }
-          const revised = await readComparisonText(ctx, exec, sibling.rel, format, 'DIFF-AFTER')
+          let target = polishedLocated
+          if (target === null && fileLocated !== null) {
+            target = insideWorkspace(where.cwd, polishedPath(fileLocated.rel))
+          }
+          if (target === null || target.error !== undefined) {
+            return { status: 'error', error: target?.error ?? '需要 after 或存在的 .polished 文件', stats: {}, ops: [], changed: false }
+          }
+          const revised = await readComparisonText(ctx, exec, target.rel, format, 'DIFF-AFTER')
           if (revised.error !== undefined) {
-            return { status: 'error', error: `未找到或无法读取润色副本 ${sibling.rel}：${revised.error}`, stats: {}, ops: [], changed: false }
+            const reason = polishedLocated === null ? `未找到或无法读取润色副本 ${target.rel}：${revised.error}` : revised.error
+            return { status: 'error', error: reason, stats: {}, ops: [], changed: false }
           }
           after = revised.text
+          revisedFormat = revised.format
         }
+        format ??= primaryFormat ?? revisedFormat ?? detectFormat(fileLabel !== '' ? fileLabel : polishedLabel)
       }
       format ??= 'tex'
       const options = { format }
@@ -1690,7 +1710,7 @@ function diffTool(config, ctx) {
         ops: result.ops.slice(0, 200),
         summary: diffSummary(String(before ?? ''), String(after ?? ''), options).text,
         format,
-        source: sourceLabel || '(inline)',
+        source: fileLabel || '(inline)',
       }
       if (view === 'all' || view === 'unified') out.unified = renderUnified(String(before ?? ''), String(after ?? ''), options)
       if (view === 'all' || view === 'inline') out.inlineHtml = renderInlineHtml(String(before ?? ''), String(after ?? ''), options)

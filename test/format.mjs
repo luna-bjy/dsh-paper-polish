@@ -23,6 +23,7 @@ function ok(name, cond, detail = '') {
 const cwd = await mkdtemp(join(tmpdir(), 'paper-polish-format-'))
 await writeFile(join(cwd, 'math.txt'), '$$x^2$$\n', 'utf8')
 await writeFile(join(cwd, 'plain.txt'), 'The method is stable.', 'utf8')
+await writeFile(join(cwd, 'revised.txt'), 'The method improved.', 'utf8')
 
 const tools = []
 apply({
@@ -52,6 +53,12 @@ ok('translate uses explicit tex to protect formula-only files', translated.statu
 
 const piped = await runPipeline({}, { cwd }, { file: 'math.txt', format: 'tex' }, resolveConfig({ cloud: { maxCalls: 1 } }))
 ok('pipeline honours explicit format before splitting units', piped.status === 'noop', JSON.stringify({ status: piped.status, error: piped.error }))
+
+const inlinePolished = await find('polish_diff').execute({ before: 'The method is stable.', polished: 'revised.txt', view: 'summary' }, exec)
+ok('diff accepts inline before plus an explicit polished file', inlinePolished.status === 'ok' && inlinePolished.changed === true && inlinePolished.format === 'txt', JSON.stringify({ status: inlinePolished.status, changed: inlinePolished.changed, format: inlinePolished.format, error: inlinePolished.error }))
+
+const filePolished = await find('polish_diff').execute({ file: 'plain.txt', polished: 'revised.txt', view: 'summary' }, exec)
+ok('diff accepts a file plus an explicitly named polished file', filePolished.status === 'ok' && filePolished.changed === true && filePolished.source === 'plain.txt', JSON.stringify({ status: filePolished.status, changed: filePolished.changed, source: filePolished.source, error: filePolished.error }))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

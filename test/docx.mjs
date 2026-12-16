@@ -177,5 +177,11 @@ ok('polish_check reads Word files and catches number drift', docxGuard.verdict =
 const lonelyDiff = await find('polish_diff').execute({ file: 'lonely.docx', view: 'summary' }, exec)
 ok('polish_diff explains a missing .polished.docx sibling', lonelyDiff.status === 'error' && String(lonelyDiff.error).includes('lonely.polished.docx'), JSON.stringify({ status: lonelyDiff.status, error: lonelyDiff.error }))
 
+const inlineDocxDiff = await find('polish_diff').execute({ before: originalText, polished: 'diff.polished.docx', view: 'summary' }, exec)
+ok('polish_diff accepts inline before plus an explicit .docx polished path', inlineDocxDiff.status === 'ok' && inlineDocxDiff.changed === true && inlineDocxDiff.format === 'md', JSON.stringify({ status: inlineDocxDiff.status, changed: inlineDocxDiff.changed, format: inlineDocxDiff.format, error: inlineDocxDiff.error }))
+
+const explicitDocxDiff = await find('polish_diff').execute({ file: 'diff.docx', polished: 'diff.polished.docx', view: 'summary' }, exec)
+ok('polish_diff accepts a .docx file plus an explicit polished path', explicitDocxDiff.status === 'ok' && explicitDocxDiff.changed === true && explicitDocxDiff.source === 'diff.docx', JSON.stringify({ status: explicitDocxDiff.status, changed: explicitDocxDiff.changed, source: explicitDocxDiff.source, error: explicitDocxDiff.error }))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)
