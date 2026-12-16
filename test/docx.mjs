@@ -183,5 +183,27 @@ ok('polish_diff accepts inline before plus an explicit .docx polished path', inl
 const explicitDocxDiff = await find('polish_diff').execute({ file: 'diff.docx', polished: 'diff.polished.docx', view: 'summary' }, exec)
 ok('polish_diff accepts a .docx file plus an explicit polished path', explicitDocxDiff.status === 'ok' && explicitDocxDiff.changed === true && explicitDocxDiff.source === 'diff.docx', JSON.stringify({ status: explicitDocxDiff.status, changed: explicitDocxDiff.changed, source: explicitDocxDiff.source, error: explicitDocxDiff.error }))
 
+/* ------------------------------------------- no fake Word files from writers */
+const humanizeWrite = await find('polish_humanize').execute({ action: 'deai', file: 'paper.docx', write: true }, exec)
+ok('polish_humanize refuses to write a .humanized.docx text file', String(humanizeWrite.error).includes('只做只读') && humanizeWrite.path === '', JSON.stringify({ error: humanizeWrite.error, path: humanizeWrite.path }))
+
+const gptWrite = await find('polish_gpt').execute({ action: 'repair', file: 'paper.docx', write: true }, exec)
+ok('polish_gpt refuses to write a .degpt.docx text file', String(gptWrite.error).includes('只做只读') && gptWrite.path === '', JSON.stringify({ error: gptWrite.error, path: gptWrite.path }))
+
+const translateWrite = await find('polish_translate').execute({ file: 'paper.docx', write: true }, exec)
+ok('polish_translate refuses to write a .en.docx text file', translateWrite.status === 'error' && String(translateWrite.error).includes('只做只读') && String(translateWrite.hint).includes('docx-bridge'), JSON.stringify({ status: translateWrite.status, error: translateWrite.error, hint: translateWrite.hint }))
+
+const readableAssess = await find('polish_humanize').execute({ action: 'assess', file: 'paper.docx' }, exec)
+ok('read-only humanize still analyses a .docx manuscript', readableAssess.ok === true && readableAssess.source === 'paper.docx', JSON.stringify({ ok: readableAssess.ok, source: readableAssess.source, error: readableAssess.error }))
+
+const queueEnqueue = await find('polish_queue').execute({ action: 'enqueue', files: ['paper.docx'] }, exec)
+ok('polish_queue rejects .docx before the background pipeline', queueEnqueue.status === 'error' && String(queueEnqueue.hint).includes('docx-bridge'), JSON.stringify({ status: queueEnqueue.status, error: queueEnqueue.error, hint: queueEnqueue.hint }))
+
+const versionSave = await find('polish_versions').execute({ action: 'save', file: 'paper.docx' }, exec)
+ok('polish_versions refuses to save a text snapshot for .docx', String(versionSave.error).includes('不保存文本快照'), JSON.stringify(versionSave))
+
+const versionRestore = await find('polish_versions').execute({ action: 'restore', file: 'paper.docx', snapshotId: 'whatever' }, exec)
+ok('polish_versions refuses to restore text into a .docx', String(versionRestore.error).includes('不保存文本快照'), JSON.stringify(versionRestore))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed > 0 ? 1 : 0)

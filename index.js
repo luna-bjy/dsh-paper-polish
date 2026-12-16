@@ -262,6 +262,11 @@ function stripMarkup(source) {
     .replace(/[ \t]{2,}/g, ' ')
 }
 
+/** Why a text-writing tool refuses to put plain text into a .docx filename. */
+function docxWriteError(tool, suffix) {
+  return `${tool} 对 .docx/.docm 只做只读体检，不会写出纯文本的 ${suffix} 伪 Word 文件；请先用工作区的 docx-bridge 导出镜像或另存为文本`
+}
+
 /** A schema-valid failure for comparison tools that cannot load their inputs. */
 function comparisonFailure(message) {
   return {
@@ -1861,6 +1866,9 @@ function versionsTool(config, ctx) {
         const located = insideWorkspace(where.cwd, rel)
         if (located.error !== undefined) return { action, error: located.error }
       }
+      if (isDocxName(rel) && (action === 'save' || action === 'restore')) {
+        return { action, error: 'polish_versions 对 .docx/.docm 不保存文本快照也不恢复：快照里是从 Word 抽取的正文，写回会破坏二进制文件；请用工作区的 docx-bridge 管理 Word 版本' }
+      }
       if (action === 'save') {
         const source = await loadSource(ctx, { file: rel }, exec, 'VERSIONS')
         if (source.error !== undefined) return { action, error: source.error }
@@ -2185,6 +2193,7 @@ function humanizeTool(config, ctx) {
       const bound = await withWorkspaceRules(ctx, eff, exec)
       const loaded = await loadSource(ctx, args, exec, 'HUMANIZE')
       if (loaded.error !== undefined) return empty(loaded.error)
+      if (isDocxName(loaded.source) && args?.write === true) return empty(docxWriteError('polish_humanize', '.humanized.docx'))
       const format = loaded.format ?? 'tex'
       const guard = bound.cfg?.guard ?? eff.guard ?? {}
       const base = {
@@ -2506,6 +2515,16 @@ function gptTool(config, ctx) {
       if (loaded.error !== undefined) {
         return { action, ok: false, score: 0, verdict: '', density: 0, families: {}, paragraphs: {}, openingScore: 0, signals: [], rows: [], omitted: 0, stats: {}, items: [], counts: {}, safeAutoCount: 0, summary: '', text: '', changed: false, edits: [], changes: [], skipped: [], scoreBefore: 0, scoreAfter: 0, delta: 0, verdictBefore: '', verdictAfter: '', densityBefore: 0, densityAfter: 0, remaining: {}, path: '', panelPath: '', panelError: '', note: '', source: String(args?.file ?? '(inline)'), format: loaded.format ?? 'tex', error: loaded.error }
       }
+      if (isDocxName(loaded.source) && args?.write === true) {
+        return {
+          action, ok: false, score: 0, verdict: '', density: 0, families: {}, paragraphs: {}, openingScore: 0,
+          signals: [], rows: [], omitted: 0, stats: {}, items: [], counts: {}, safeAutoCount: 0, summary: '',
+          text: '', changed: false, edits: [], changes: [], skipped: [], scoreBefore: 0, scoreAfter: 0, delta: 0,
+          verdictBefore: '', verdictAfter: '', densityBefore: 0, densityAfter: 0, remaining: {}, path: '', panelPath: '',
+          panelError: '', note: '', source: loaded.source || '(inline)', format: loaded.format ?? 'md',
+          error: docxWriteError('polish_gpt', '.degpt.docx'),
+        }
+      }
       const format = loaded.format ?? 'tex'
       if (action === 'detect') {
         const out = gptSignature(loaded.raw, { limit: args?.limit ?? 40 })
@@ -2754,6 +2773,13 @@ function translateTool(config, ctx, llm) {
         loaded = raw.trim().length === 0 ? { error: '需要 file 或 text' } : { raw, format: args?.format ?? 'txt', source: '(inline)' }
       }
       if (loaded.error !== undefined) return { status: 'error', error: loaded.error }
+      if (isDocxName(loaded.source) && args?.write === true) {
+        return {
+          status: 'error', error: docxWriteError('polish_translate', `.${String(args?.target ?? 'en')}.docx`),
+          hint: '用 docx-bridge export 导出 Markdown 镜像，翻译镜像后再 apply-pipeline 回填；或先把 Word 另存为文本',
+          source: loaded.source, format: loaded.format ?? 'md', target: String(args?.target ?? ''), stats: {}, records: [],
+        }
+      }
       const format = loaded.format ?? 'txt'
       const sourceLang = (() => {
         const cjk = (loaded.raw.match(/[\u4e00-\u9fff]/g) ?? []).length
@@ -3081,6 +3107,16 @@ function queueTool(config, ctx, llm) {
       const where = await workspaceOf(ctx, exec)
       if (where.error !== undefined) return { action, status: 'error', error: where.error, tasks: [], counts: {}, progress: {} }
       if (action === 'enqueue') {
+        const requested = (Array.isArray(args?.files) ? args.files : []).map(file => String(file))
+        const docxFiles = requested.filter(file => isDocxName(file))
+        if (docxFiles.length > 0) {
+          const after = await inspectQueue(where.cwd)
+          return {
+            action, status: 'error', ...after,
+            error: `polish_queue 不接受 .docx/.docm：${docxFiles.join('、')}；后台流水线会把抽取出的文本写成假 Word 文件`,
+            hint: '先用 docx-bridge export 导出 Markdown 镜像，把镜像排入队列，回填时再 apply-pipeline',
+          }
+        }
         const eff = withPreset(config, args?.preset)
         const opts = {
           ...(args?.mode === undefined ? {} : { mode: args.mode }),

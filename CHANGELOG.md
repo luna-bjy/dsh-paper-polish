@@ -2,6 +2,20 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.40.0 — 2026-12-16
+
+### 修复
+
+- **防止把纯文本写成假 Word 文件**：`polish_translate` / `polish_gpt` / `polish_humanize` 只要输入是 `.docx` / `.docm` 且 `write=true`，就直接返回明确错误，不再产出 `*.en.docx` / `*.degpt.docx` / `*.humanized.docx` 这样的二进制后缀纯文本文件；read-only 的 detect / assess / repair(dry) 仍可读 Word 正文。提示统一指向 `docx-bridge` 的 Markdown 镜像流程。
+- **`polish_versions` 快照与恢复**：`save` 保存的是抽取出的正文文本，原先可把它写回 `.docx` 文件名；`restore` 更可能在 `overwrite=true` 时覆盖 Word 二进制。现 `save` / `restore` 对 `.docx` / `.docm` 一律拒绝并说明原因，`states` / `set` / `list` 等只读或元数据操作不受影响。
+- **`polish_queue` 后台流水线**：`enqueue` 原先接受 `.docx`，后台会把抽取文本喂给 pipeline 并写出假 Word；现在在入队时拒绝并给出 `docx-bridge export → 排镜像 → apply-pipeline` 的替代路径。
+
+### 测试与文档
+
+- `test/docx.mjs` 28 → **35 条断言**：新增 translate/gpt/humanize 的 write 拒绝与 read-only 放行、versions save/restore 拒绝、queue enqueue 拒绝。
+- 全量测试 32 套件 / **1565 条断言全绿**（1564 → 1565，固定 seed 1683702560）。
+- README 的 Word 章节补「写回边界」段，安装说明与 package.json 同步到 1.40.0。
+
 ## 1.39.0 — 2026-12-16
 
 ### 修复

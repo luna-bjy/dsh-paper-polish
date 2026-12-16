@@ -70,6 +70,8 @@ polish_preflight({ file: 'thesis.docx' })
 
 回填后的 Word 稿也能闭环核对：`polish_diff({ file: 'paper.docx' })` 直接比较 `paper.docx` 与 `paper.polished.docx`（`docx-bridge` 的默认输出名），`polish_check({ beforeFile: 'paper.docx', afterFile: 'paper.polished.docx' })` 用同一份正文做数字、引用标记与专名守恒判定。`polish_diff` 也接受 `before` 内联 + `polished` 路径，或 `file` + 显式 `polished` 路径，文件名不必带 `.polished.`；两者都只抽取正文、不改写二进制文件。
 
+写回边界同样补齐：`polish_translate` / `polish_gpt` / `polish_humanize` 在 `write=true` 时拒绝 `.docx` / `.docm`，避免写出 `*.en.docx` / `*.degpt.docx` / `*.humanized.docx` 这种纯文本假 Word；`polish_versions save/restore` 与 `polish_queue enqueue` 也会拒绝，提示先走 `docx-bridge` 的 Markdown 镜像。`read-only` 的 detect / assess / lint / report 仍可直接读 Word。
+
 ## 快照与逐段审核（P1）
 
 润色是反复的过程，所以要能回答两个问题：**“上一版是什么样”** 和 **“哪些段我已经确认过了”**。
