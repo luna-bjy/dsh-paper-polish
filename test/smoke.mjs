@@ -751,6 +751,14 @@ await record('p3 tools execute and render', async () => {
   assert.equal(badEnqueue.status, 'error')
   const badCancel = await queue.execute({ action: 'cancel', id: 'nope' }, exec)
   assert.equal(badCancel.status, 'error')
+  // A retry whose underlying enqueue fails without a hint still has to satisfy
+  // the output schema (no `hint: undefined`, no undeclared fields).
+  await writeFile(join(workspace, '.dsh-paper-polish', 'queue.json'), JSON.stringify({
+    version: 1, tasks: [{ id: 'tempty', file: '', status: 'failed', at: 1 }],
+  }), 'utf8')
+  const retryNoHint = await queue.execute({ action: 'retry', id: 'tempty' }, exec)
+  assert.equal(retryNoHint.status, 'error')
+  assert.ok(!('hint' in retryNoHint) || typeof retryNoHint.hint === 'string', JSON.stringify(retryNoHint))
 
   const glossary = tools.find(tool => tool.name === 'polish_glossary')
   const created = await glossary.execute({ action: 'branch-create', name: 'EN' }, exec)

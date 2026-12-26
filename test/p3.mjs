@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { emptyRules, loadRules, saveRules, mergeRules, addRules, dropRules, setThresholds } from '../lib/guard-rules.js'
 import { guardUnit } from '../lib/guard.js'
 import { checkTemplate, TEMPLATES, TEMPLATE_IDS } from '../lib/template.js'
-import { enqueue, inspectQueue, cancelTask, clearQueue, loadQueue, TASK_STATES } from '../lib/queue.js'
+import { enqueue, inspectQueue, cancelTask, clearQueue, loadQueue, activeIds, TASK_STATES } from '../lib/queue.js'
 import {
   loadGlossary, saveGlossary, materialise, branchRows, createBranch, deleteBranch,
   syncBranch, pushBranch, writeBranchEntries, mergeEntries,
@@ -261,6 +261,51 @@ await saveQueue(cwd3, staleDoc)
 const repaired = await loadQueue(cwd3)
 ok('orphan running row is repaired to interrupted', repaired.repaired === 1 && repaired.doc.tasks[0].status === 'interrupted',
   JSON.stringify(repaired.doc.tasks))
+
+// Two back-to-back enqueue calls used to spawn two runNext() loops for the same
+// workspace; both picked the first queued row and spent tokens twice. The queue
+// must stay serial per workspace even when callers do not batch their files.
+const cwdRace = await scratch('queue-race')
+await writeFile(join(cwdRace, 'a.md'), '随着深度学习不断发展，准确率有了显著提升。\n', 'utf8')
+await writeFile(join(cwdRace, 'b.md'), '随着机器学习不断发展，召回率有了显著提升。\n', 'utf8')
+let inflight = 0
+let peakInflight = 0
+const slowLlm = {
+  listProviders: () => [{ id: 'alpha', name: 'A' }],
+  listModels: async () => [{ provider: 'alpha', id: 'good', name: 'G' }],
+  prepareCall: async (options) => ({
+    config: { ...options },
+    stream: async function * (opts) {
+      inflight += 1
+      peakInflight = Math.max(peakInflight, inflight)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 90))
+        const prompt = opts.messages[0].content[0].text
+        const src = prompt.match(/SOURCE:\n([\s\S]*)$/)?.[1] ?? ''
+        const reply = JSON.stringify({ revised: src.replace('有了显著提升', '显著提升') })
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text: reply }
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: reply } }
+        yield { type: 'usage', usage: { inputTokens: 40, outputTokens: 30 } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } finally {
+        inflight -= 1
+      }
+    },
+  }),
+}
+await enqueue({ llm: slowLlm, cwd: cwdRace, cfg: qcfg }, { files: ['a.md'] })
+await enqueue({ llm: slowLlm, cwd: cwdRace, cfg: qcfg }, { files: ['b.md'] })
+const raceDeadline = Date.now() + 12000
+while (Date.now() < raceDeadline) {
+  const view = await inspectQueue(cwdRace)
+  if (view.tasks.every(task => task.status !== 'queued' && task.status !== 'running')) break
+  await new Promise(resolve => setTimeout(resolve, 60))
+}
+ok('back-to-back enqueues stay serial for one workspace', peakInflight === 1 && activeIds().length === 0,
+  JSON.stringify({ peakInflight, active: activeIds() }))
+ok('both separately enqueued tasks finish', (await inspectQueue(cwdRace)).tasks.every(task => task.status === 'done'),
+  JSON.stringify((await inspectQueue(cwdRace)).tasks.map(task => task.status)))
 
 async function saveQueue(dir, value) {
   const { writeFile: wf } = await import('node:fs/promises')
