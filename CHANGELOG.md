@@ -2,6 +2,19 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.43.1 — 2026-12-26
+
+### 修复
+
+- **`.txt` 稿件的段落分隔会被吞掉**（`lib/apply.js`）：`FORMATS.txt.heading` 写成 `/^(?![\s\S])/`，本意是「纯文本没有标题语法」，但这个正则**恰好匹配空字符串**，于是每个空行都被判成 heading，再被 `push()` 的空白过滤丢弃。后果是真实的写回损坏，不只是测试断言不满足：`applyUnits()` 用 `units.map(text).join('\n')` 重建文件，空行没了 —— `polish_apply` / `polish_pipeline` 处理 `.txt` 时 `Para one.\n\nPara two.\n` 会变成 `Para one.\nPara two.`，段落粘连且末尾换行丢失，`splitUnits('\n')` 还会返回空数组。哨兵改为 `/(?!)/`（空 lookahead 必然失败，真的永不匹配）。`md / tex / typ` 的 heading 正则不匹配空行，未受影响。
+
+### 测试与文档
+
+- `test/property.mjs` 的 `splitUnits` 属性新增硬不变量：**空编辑的 `applyUnits` 必须逐字节还原原文件**（这正是被破坏的那条），并补上 shrink 谓词，未来同类缺陷会直接报出最小文本。
+- 新增 `test/files.mjs` 显式回归（不靠种子）：`txt` 空行保留为 `blank` 单元、`''` 与 `'\n'` 至少一个单元、连续多空行与尾随换行不丢，以及 tex/md/typ/txt 四格式的无编辑 round trip。files 专项 13 → **14 条断言**。
+- 验证：`seed 20261216 / 1 / 42 / 2147483646` 四个 CI 固定种子 + 默认种子全部 **10/10 properties held**（400 runs）；4 轮 `--random` 600 runs 亦全绿。
+- 全量测试 32 套件 / **1575 条断言全绿**（1574 → 1575，固定 seed 1683702560）。
+
 ## 1.43.0 — 2026-12-26
 
 ### 修复

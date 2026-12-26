@@ -170,7 +170,7 @@ v1.42 起这道边界下沉到库层，不再只靠工具入口：`lib/store.js 
 
 差异化路由（`lib/router.js`）按规则把段落分成 `description / derivation / abstract_conclusion / error_analysis` 四类（公式密度、推导连接词、摘要结论词、误差灵敏度词、章节标题、位置），再按 patch 里 `routing.<kind>` 的预设模型分发；未配置则沿用 `cloud.models` 或自动择路。分发决策写入进程内日志，Plugin 详情页面板与 `polish_models` 都能看到；预设路由当前不可用时自动降级并记录降级日志。
 
-支持格式：`.tex/.ltx`、`.typ`、`.md`、`.txt`（含无空行的紧凑排版；表格行、`$$` 块、代码围栏、注释行、`\section` 标题自动识别为不可改单元）。
+支持格式：`.tex/.ltx`、`.typ`、`.md`、`.txt`（含无空行的紧凑排版；表格行、`$$` 块、代码围栏、注释行、`\section` 标题自动识别为不可改单元）。段落之间的空行是 `blank` 单元，`applyUnits` 靠 `units.map(text).join('\n')` 重建文件——所以任何一个格式下，没有单元被改写时输出必须与原文件逐字节相同（`test/property.mjs` 钉住这条；v1.43.1 就是它抓到 `txt` 的空行被标题哨兵吞掉）。
 
 ### 状态面板
 
@@ -332,7 +332,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 
 - **[corpus/](corpus/)**：90 条真实样本，每条一个 JSON（`kind` = `false-positive` / `false-negative`，`probe`、`rule`、`input`、`expected`、`why`、`family`）。覆盖 14 个探针、27 个家族：`state-of-the-art` 被当营销形容词、引文键 `[12]` 与年份被当成被引数值、pH/K/mol 被当未展开缩写、`\cite{a_b}` 里的下划线被报裸 `_`、`Figure 3 shows` 的现在时被判时态错、GitHub/LaTeX 大小写、`91.4%` 紧贴与 `10 %` 空格的风格混用、长文里每百句率被稀释导致学术腔漏报、`subgroup = .05` 被读成 p 值、`\textit{p} = 0.000` 被屏蔽漏检、综述句里的年份与 `Table 2` 被当测量值、`a ubiquitous` 被错改成 `an ubiquitous`、`its very nature` 被当成 `it is`、`91.4%` 的小数点被当句号切句、题注把下一张图的 `\label` 抢过来、`Table 2` 配非数字标签被误报 dangling、LaTeX 邮箱被当成 Typst `@ref` 报 high……漏报样本同样必备（否则阈值可以随便调松）。
 - **[test/corpus.mjs](test/corpus.mjs)** 逐条**真回放**：调用对应 lib 探针，断言「这条现在不误报了 / 这条确实还抓得到」。仍有缺陷的样本标 `knownIssue` 并进白名单，白名单里的条目断言的是「**当前仍然错**」——一旦有人把规则修好，这些哨兵会立刻变红，提示把豁免摘掉，防线不会挂着过期免死金牌。
-- **[test/property.mjs](test/property.mjs)**：随机化 + 自动缩小的属性测试（10 条不变量 × 数百随机样本，输入字母表刻意包含 `\ { } $ % _ & # ~ ^`、全角标点与 emoji）。钉住的性质包括 `diff→apply` 必须逐字重建目标、`invert→apply` 必须逐字还原原文、任意 offset 越界不吞字、掩码-还原是恒等变换、行索引与朴素 split 一致、扫描器返回体必须 JSON 无损且 verdict 取值稳定、`splitUnits` 不丢不造文本、派生文件名不新增目录层级。换 seed 可复现，失败打印最小反例。
+- **[test/property.mjs](test/property.mjs)**：随机化 + 自动缩小的属性测试（10 条不变量 × 数百随机样本，输入字母表刻意包含 `\ { } $ % _ & # ~ ^`、全角标点与 emoji）。钉住的性质包括 `diff→apply` 必须逐字重建目标、`invert→apply` 必须逐字还原原文、任意 offset 越界不吞字、掩码-还原是恒等变换、行索引与朴素 split 一致、扫描器返回体必须 JSON 无损且 verdict 取值稳定、`splitUnits` 不丢不造文本、空编辑的 `applyUnits` 必须逐字节还原原文件、派生文件名不新增目录层级。换 seed 可复现，失败打印最小反例。
 
 ## 已知边界
 
@@ -616,7 +616,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/smoke.mjs` → 28 passed（挂载 **34 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
 - `node test/gpt.mjs` → 110 passed（GPT 句式层验收：构造分对典型 GPT 段判 high、对朴素人文段判 low 且分离 ≥25；em-dash/neg-contrast/not-only/tricolon/participle-tail/testament/realm/plays-role/abstract-subject/rhetorical-selfanswer/adjective-pile 逐条命中；人文段不误报；`repair` 只做安全结构修复（破折号→逗号、`each and every`→`each`、句首引子到不动点）、数字/引文/公式/命令集合守恒、`to` 为函数替换也正确、空输入与中英混合容错、GPT_TELL_SUMMARY 与表逐条对齐）
 - `node test/cloud.mjs` → 23 passed（脚本化假 `llm`：并行择优、fail 触发 refine、分块守卫、预算拒绝、无路由降级、单路由异常隔离、纯文本容错、评审 consensus/dissent、花费统计；另含纯公式段不发模型、原样回填的候选必须输给真正改写的候选、全员回声时按未改写上报、彻底失败必须逐路由报因；英文改写带章节 move 提示词与段落级 `english` 评估）
-- `node test/files.mjs` → 13 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构；`writeText()` 拒绝任何 `.docx` / `.docm` 文本写入且不落文件）
+- `node test/files.mjs` → 14 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构；`writeText()` 拒绝任何 `.docx` / `.docm` 文本写入且不落文件；apply 空编辑在 tex/md/typ/txt 下逐字节还原，含 `txt` 空行、连续多空行与尾随换行）
 - `node test/p0.mjs` → 59 passed（P0+P1 验收：公式块隔离（含整文档环境不得吞掉内部公式）、段落守卫阈值/重试/假设锁定/套话豁免、数学静态检查只告警、差异化路由分类与预设表、diff 的公式隔离与三种渲染）
 - `node test/p2.mjs` → 57 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损；LaTeX 邮箱不被当 Typst 引用、Typst 格式下真断引仍报 high）
 - `node test/p3.mjs` → 68 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**同一工作区两次背靠背 `enqueue` 保持串行（同时在途云端请求峰值 = 1、两个任务都完成、结束后无残留活动任务）**，以及每篇任务都必须落盘逐段进度且末段计数等于总段数）
@@ -641,7 +641,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/citation.mjs` → 23 passed（引用句措辞：综述被写成实证证据判 high、强断言、According to 时态、综述带数值；未知类型不臆断；年份与 `Table 2`/`Section 4.1` 定位符不算测量值；`[3]` 键号不算数值；bib 类型推断；limit 与 JSON 无损）
 - `node test/voice.mjs` → 8 passed（作者声音画像：句长直方图、连接词语义类别、同作者两稿距离小于不同作者）
 - `node test/corpus.mjs` → 215 passed（误报回归防线：90 条样本逐条 schema 校验与 id 唯一、按 probe 真回放、KNOWN_ISSUES 已清零（v1.31 转正最后一条 state-of-the-art 误报）、家族分布与双向覆盖下限、反向夹具证明防线真能拦下未来误报、uncovered 不算通过、整批 JSON 无损）
-- `node test/property.mjs` → 10 条性质全成立（随机 + 缩小，可用 `PPROP_SEED` 复现：`diff→apply` 逐字重建目标、`invert→apply` 逐字还原原文、任意 offset 不越界且不匹配即不动、掩码-还原恒等、行索引与朴素 split 一致、lint/grammar 返回体类型与无损稳定、`compareSpans` 对恒等文本必判 ok、`splitUnits` 不丢不造文本且 blank 单元不携带内容、提取出的数字与引文键都能回溯到原文、派生文件名不新增目录层级）
+- `node test/property.mjs` → 10 条性质全成立（随机 + 缩小，可用 `PPROP_SEED` 复现：`diff→apply` 逐字重建目标、`invert→apply` 逐字还原原文、任意 offset 不越界且不匹配即不动、掩码-还原恒等、行索引与朴素 split 一致、lint/grammar 返回体类型与无损稳定、`compareSpans` 对恒等文本必判 ok、`splitUnits` 不丢不造文本且 blank 单元不携带内容、空编辑的 `applyUnits` 逐字节还原原文件、提取出的数字与引文键都能回溯到原文、派生文件名不新增目录层级）
 - `node test/demo.mjs` 打印本地与云端真实渲染样例
 
 ## v1.28 收尾时修掉的四个真机缺陷

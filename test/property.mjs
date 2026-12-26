@@ -16,7 +16,7 @@
  */
 import assert from 'node:assert/strict'
 import { applyPatches, invertPatches, diffPatches, locatePatch } from '../lib/patch.js'
-import { detectFormat, splitUnits, compareSpans, maskInline, polishedPath } from '../lib/apply.js'
+import { applyUnits, detectFormat, splitUnits, compareSpans, maskInline, polishedPath } from '../lib/apply.js'
 import { maskProtected, unmask, splitSentences, extractNumbers, extractCitations } from '../lib/text.js'
 import { lineIndex } from '../lib/lines.js'
 import { lintText } from '../lib/lint.js'
@@ -239,7 +239,22 @@ prop('splitUnits never loses or invents text',
     assert.equal(typeof masked.masked, 'string', 'maskInline must return text')
     assert.ok(Array.isArray(masked.tokens), 'maskInline must return tokens')
     if (masked.tokens.length === 0) assert.equal(masked.masked, text, 'nothing masked yet text changed')
-  }, { runs: 180 })
+    // Units are also the reconstruction: applying nothing must give the file back
+    // byte for byte, otherwise an untouched paragraph break can vanish on write.
+    assert.equal(applyUnits(text, format, []).text, text, 'an untouched file did not round-trip byte for byte')
+  }, { runs: 180, shrink: (value) => {
+    const breaks = (candidate) => {
+      try {
+        const units = splitUnits(candidate, value.format)
+        if (units.length === 0) return true
+        for (const unit of units) {
+          if (unit.text.trim().length > 0 && !candidate.includes(unit.text)) return true
+        }
+        return applyUnits(candidate, value.format, []).text !== candidate
+      } catch { return true }
+    }
+    return { ...value, text: shrinkText(value.text, breaks) }
+  } })
 
 // Numbers and citations are the invariants the whole guard rests on: whatever a
 // scanner extracts must be traceable back to the source it came from.

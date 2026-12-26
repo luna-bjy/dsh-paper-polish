@@ -120,6 +120,24 @@ await record('apply: applyUnits only rewrites prose units', () => {
   assert.ok(out.text.includes('$$L=1$$'))
 })
 
+// txt has no heading syntax, but its sentinel regex once matched the empty string, so
+// every blank line became a dropped heading: paragraphs fused and the trailing newline
+// vanished in the rebuilt file. A no-op apply must be byte-identical in every format.
+await record('apply: txt keeps blank lines so an untouched file round-trips byte for byte', () => {
+  const paragraphs = 'Para one.\n\nPara two.\n'
+  const units = splitUnits(paragraphs, 'txt')
+  assert.deepEqual(units.map(unit => unit.kind), ['protected', 'blank', 'protected', 'blank'], JSON.stringify(units))
+  assert.equal(applyUnits(paragraphs, 'txt', []).text, paragraphs)
+  assert.equal(splitUnits('\n', 'txt').length, 2, 'a whitespace-only file lost its units')
+  assert.equal(splitUnits('', 'txt').length, 1, 'an empty file must still yield one unit')
+  for (const value of ['A\n\n\nB\n', '\n\n\n', '   \n\nBody.', '# c\n\nReal text here.\n']) {
+    assert.equal(applyUnits(value, 'txt', []).text, value, JSON.stringify(value))
+  }
+  for (const [format, value] of [['tex', 'Intro.\n\n\\section{M}\nBody.\n'], ['md', '# T\n\nPara.\n'], ['typ', '= Title\n\nBody.\n']]) {
+    assert.equal(applyUnits(value, format, []).text, value, `${format} round trip`)
+  }
+})
+
 await record('pipeline rewrites prose, keeps formulas, normalises terms, writes artifacts', async () => {
   forget()
   const cwd = await scratch('pipeline')
