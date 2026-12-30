@@ -1441,7 +1441,7 @@ function pipelineTool(config, ctx, llm) {
         }
         const s = value.stats ?? {}
         return text([
-          `PIPELINE — ${value.source} (${value.format}) · 段 ${s.units} prose ${s.prose} 处理 ${s.processed} 改写 ${s.rewritten} 保留 ${s.kept}${s.flagged ? ` ⚑待重写 ${s.flagged}` : ''}`,
+          `PIPELINE — ${value.source} (${value.format}) · 段 ${s.units} prose ${s.prose} 处理 ${s.processed} 改写 ${s.rewritten} 保留 ${s.kept}${s.flagged ? ` ⚑待重写 ${s.flagged}` : ''}${s.skipped ? ` 跳过 ${s.skipped}${s.overBudget ? `（预算用尽 ${s.overBudget}）` : ''}` : ''}`,
           value.kinds ? `路由分发：${Object.entries(value.kinds).map(([kind, n]) => `${UNIT_LABELS[kind] ?? kind}×${n}`).join(' ')}` : '',
           (value.routing ?? []).some(row => row.routes.length > 0)
             ? `路由表：${value.routing.filter(row => row.routes.length > 0).map(row => `${row.label}→${row.routes.join('+')}`).join(' · ')}` : '',
@@ -3107,7 +3107,7 @@ function queueTool(config, ctx, llm) {
         return text([
           `QUEUE ${value.action} — 共 ${value.progress?.total ?? 0} · 完成 ${value.progress?.finished ?? 0} · 待处理 ${value.progress?.pending ?? 0}`,
           `计数：${Object.entries(value.counts ?? {}).filter(([, n]) => n > 0).map(([state, n]) => `${state}×${n}`).join(' ') || '（空）'}`,
-          ...(value.tasks ?? []).slice(0, 25).map(row => `${mark[row.status] ?? '·'} ${row.id} ${row.file} [${row.status}]${row.result?.rewritten !== undefined ? ` 改写 ${row.result.rewritten}/${row.result.processed}` : ''}${row.result?.artifacts !== undefined ? ` 产物 ${row.result.artifacts}` : ''}${row.result?.calls !== undefined ? ` ${row.result.calls} 次调用` : ''}${row.error ? ` · ${row.error.slice(0, 80)}` : ''}`),
+          ...(value.tasks ?? []).slice(0, 25).map(row => `${mark[row.status] ?? '·'} ${row.id} ${row.file} [${row.status}]${row.result?.rewritten !== undefined ? ` 改写 ${row.result.rewritten}/${row.result.processed}` : ''}${row.result?.skipped ? ` 跳过 ${row.result.skipped}${row.result.overBudget ? `（预算用尽 ${row.result.overBudget}）` : ''}` : ''}${row.result?.artifacts !== undefined ? ` 产物 ${row.result.artifacts}` : ''}${row.result?.calls !== undefined ? ` ${row.result.calls} 次调用` : ''}${row.error ? ` · ${row.error.slice(0, 80)}` : ''}`),
           (value.tasks ?? []).length > 25 ? `… ${value.tasks.length - 25} 条未列出` : '',
           value.queued?.length ? `已入队 ${value.queued.length} 个：${value.queued.map(row => row.file).join('、')}` : '',
           value.removed !== undefined ? `清理 ${value.removed} 条，余 ${value.remaining}` : '',

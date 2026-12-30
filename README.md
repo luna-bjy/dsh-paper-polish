@@ -260,7 +260,7 @@ v1.42 起这道边界下沉到库层，不再只靠工具入口：`lib/store.js 
           variants: 2              # 每块并行路由数 1–4
           concurrency: 3
           timeoutMs: 90000
-          maxCalls: 12             # 单次任务调用硬上限（成本护栏）
+          maxCalls: 12             # 进程内累计调用上限（成本护栏）；用满后改写按 over-budget 跳过，统计里计入 skipped/overBudget
           maxInputChars: 16000
           chunkChars: 2600
           maxTokens: 2000
@@ -339,7 +339,7 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 - 评分与命中是**启发式**：用于同一稿件改写前后比较，不代表学术质量；逻辑、创新点、实验设计仍需领域判断。
 - `polish_check` 只保证“改稿没偏离原文”，不保证“原文本身正确”；不检索文献、不校验引文真伪。
 - `polish_bib` 的默认检查只做**机械**检查（键、字段、页码、年份、括号、交叉引用），不核对文献真实性；需要核对 DOI 是否指向该文、标题/年份/作者是否与原刊一致时用 `action=verify`（经 Crossref 在线比对，实例内缓存，失败降级为离线 `crosscheck`），`action=crosscheck` 可离线检查 DOI/arXiv 编号形式与年份一致性。
-- 云端质量取决于所选路由：路由缺失、配额耗尽或无凭据时返回 `unavailable / failed / over-budget`，此时应回退本地闭环，而不是反复重试。
+- 云端质量取决于所选路由：路由缺失、配额耗尽或无凭据时返回 `unavailable / failed / over-budget`，此时应回退本地闭环，而不是反复重试。`maxCalls` 是插件进程内的累计预算；用满后 `polish_pipeline` 与 `polish_queue` 的统计会显示「跳过 N（预算用尽 M）」，任务仍记 `done`（原文保留），调整预算或重启进程后继续。
 - 保守阈值会误报：领域确需被动语态或“我们”时，`advisories` 可忽略，`violations` 才必须处理。
 - 公式、代码、URL 被屏蔽后分析，公式内部符号错误不在范围（但公式本体在 before/after 中单独守恒比对）。
 - `polish_apply` / `polish_pipeline` 面向文本类稿件（tex/typ/md/txt）。`.docx` 不做二进制改写：需要时走 WPS 链路（本机已有 `wps-word` 技能）逐段替换，或让本插件产出逐段清单交人工合并。
@@ -619,7 +619,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/files.mjs` → 14 passed（glossary 读写与审计、apply 分段与守恒、pipeline 端到端产物、panel HTML 结构；`writeText()` 拒绝任何 `.docx` / `.docm` 文本写入且不落文件；apply 空编辑在 tex/md/typ/txt 下逐字节还原，含 `txt` 空行、连续多空行与尾随换行）
 - `node test/p0.mjs` → 59 passed（P0+P1 验收：公式块隔离（含整文档环境不得吞掉内部公式）、段落守卫阈值/重试/假设锁定/套话豁免、数学静态检查只告警、差异化路由分类与预设表、diff 的公式隔离与三种渲染）
 - `node test/p2.mjs` → 57 passed（P2 验收：评分点缺项待办、交叉引用断链与虚引、编号引用的行号定位、AI 痕迹分与高亮位置、缓存命中率与预算逐出、审计报告五大维度齐备且无损；LaTeX 邮箱不被当 Typst 引用、Typst 格式下真断引仍报 high）
-- `node test/p3.mjs` → 68 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**同一工作区两次背靠背 `enqueue` 保持串行（同时在途云端请求峰值 = 1、两个任务都完成、结束后无残留活动任务）**，以及每篇任务都必须落盘逐段进度且末段计数等于总段数）
+- `node test/p3.mjs` → 70 passed（P3 验收：规则合并语义与禁用词判定、模板缺章/乱序/编号跳号/空节、分支继承-覆写-剔除-同步-回推全链路、后台队列入队/完成/取消/中断修复/清理，**同一工作区两次背靠背 `enqueue` 保持串行（同时在途云端请求峰值 = 1、两个任务都完成、结束后无残留活动任务）**，以及每篇任务都必须落盘逐段进度且末段计数等于总段数；预算耗尽的任务在 `result` 里带 `skipped`/`overBudget` 计数，不再与普通未改段混为一谈）
 - `node test/p4.mjs` → 53 passed（审计看板契约：空输入全组归零且 cache 率为 null、未扫描时显式告警而非静默空条、派生算术（合计/单次均值/每段均值）正确、规则短语与阻断原因进入报告文本、**改一处测量必然改变渲染**、落盘重载后渲染一致；人味组同属单一数据源——未测量时写「未检查」而不是假装干净，残留套话必须进告警与举例；preflight 的 verdict/score/阻断/待修与复用计数进入看板并与报告同源；路由预设表两种生产者形状（裸路由串 / `{route,count}`）都必须归一化为可读文本，**渲染结果永不允许出现 `[object Object`**）
 - `node test/lint.mjs` → 99 passed（交付门契约：9 类机械硬伤逐条命中且公式内不误报、中文全角标点不误伤、verdict 只在硬伤或 ≥2 软信号叠加时升级、todos 与 stats 自洽、lint→pipeline 与 lint→audit 六条集成断言、返回体 JSON 无损；新增 27 条结构与风格断言：标题大小写/句末标点、题注句点、`\cite` 前后间距、硬编码图表号（中英聚合）、绝对路径、硬分页、堆叠标题与层级跳级、单子节、短章节、被动占比与阈值可调、不可比形容词、冗余缩写，且规范英文稿结构/风格项必须为 0、md 格式不触发 tex 结构检查；preflight 汇总进入 audit 段/stats/todos，且不重复报同一次 lint FAIL；preflight WARN 仍提醒、lint 待办不重复、合并待办唯一）
 - `node test/caption.mjs` → 77 passed（题注契约：prompt 八条规则齐备（`\textbf` 短标题 / present tense / 图 80·表 60 词上限 / 禁 Markdown 加粗 / 子图走查 / JSON-only），lint 只凭确定性证据判 fail > warn > pass、未定义缩写与表列单位、全文 `\caption{}` 扫描、JSON 无损；echo 标签只认同一 float 内、不抢下一张图的 label、支持 `\label` 在 `\caption` 前）

@@ -2,6 +2,26 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.43.2 — 2026-12-30
+
+### 修复
+
+- **冒烟测试 `test/p3.mjs` 的 activeIds 竞态（CI nightly 在 Node 22 上抓到）**：`runNext()` 结束一个任务时，先把终态写进 `queue.json`，随后在 `finally` 里清内存里的 `active` 表。外部读者可以在这两者之间读到“磁盘上全是 done 而 `activeIds()` 仍非空”的瞬间——用紧密轮询的探针在 Node 22.24.0 上 12 轮抓到 1 次，Node 24 上 12 轮 0 次（这就是同一个提交在 CI 的 Node 22 job 挂而 24 job 过的原因）。测试的退出条件由「磁盘终态」改为「磁盘终态且 `activeIds()` 清空」，不再对落盘瞬间做同步断言；串行不变量（`peakInflight === 1`）与两个任务最终 `done` 的断言不变。顺带在本地下载 Node 22.24.0 跑了全量 32/32 套件通过。
+
+### 新增
+
+- **预算用尽可见**：`cloud.maxCalls` 是进程级累计预算；用满后 `cloudRewrite()` 返回 `over-budget`，过去 pipeline 只把它记成一条普通 `skipped` 记录，队列任务看起来是「done · 0 改写」，看不出原因。现在：
+  - `runPipeline()` 的每条跳过记录带机器可读的 `reason`（如 `over-budget`），`stats` 新增 `skipped` 与 `overBudget` 两个计数；
+  - 队列任务的 `result` 透传这两个计数；`polish_pipeline` 渲染头与 `polish_queue list` 行会显示「跳过 N（预算用尽 M）」；
+  - 任务语义不变（仍为 `done`，原文保留），只是把「为什么没改」摆到台面上。
+- **CI 手动种子入口**：`.github/workflows/test.yml` 增加 `workflow_dispatch` 输入 `seed` / `runs` 与 `property-manual` job，可在 Actions 页面直接复跑任意报告过的种子（与 nightly 同为 Node 22、默认 600 runs）；push/PR/schedule 触发的运行不会执行这个 job。
+
+### 测试与文档
+
+- `test/p3.mjs` 新增 2 条断言（68 → **70**）：预算用尽的队列任务在 `result` 里带 `skipped=1`、`overBudget=1`、`rewritten=0`。
+- 全量测试 32 套件 / **1577 条断言全绿**（1575 → 1577，固定 seed 1683702560）；Node 24.16.0 与 Node 22.24.0 两个版本本地均为 32/32。
+- README 预算注释与测试清单、安装说明、package.json 同步到 1.43.2。
+
 ## 1.43.1 — 2026-12-26
 
 ### 修复

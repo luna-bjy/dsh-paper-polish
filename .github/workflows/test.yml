@@ -3,6 +3,16 @@ name: test
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Property-test seed to reproduce (leave blank to run only the fixed suite)'
+        required: false
+        default: ''
+      runs:
+        description: 'Cases per property for the manual seed run'
+        required: false
+        default: '600'
   schedule:
     - cron: '17 3 * * *'   # nightly property fuzzing with fresh seeds
 
@@ -53,3 +63,21 @@ jobs:
         env:
           PPROP_SEED: ${{ matrix.seed }}
           PPROP_RUNS: '400'
+
+  # Re-run one reported seed without waiting for the nightly schedule. Trigger from
+  # Actions → test → Run workflow, fill in `seed`, and this job reproduces it with the
+  # same Node and case count as the nightly matrix. Push/PR/schedule runs skip it.
+  property-manual:
+    name: manual property run (seed ${{ github.event.inputs.seed }})
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.seed != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Property tests with seed ${{ github.event.inputs.seed }}
+        run: node test/property.mjs
+        env:
+          PPROP_SEED: ${{ github.event.inputs.seed }}
+          PPROP_RUNS: ${{ github.event.inputs.runs }}

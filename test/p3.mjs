@@ -296,16 +296,43 @@ const slowLlm = {
 }
 await enqueue({ llm: slowLlm, cwd: cwdRace, cfg: qcfg }, { files: ['a.md'] })
 await enqueue({ llm: slowLlm, cwd: cwdRace, cfg: qcfg }, { files: ['b.md'] })
+// A finished row is written to disk inside runNext() before its `finally` clears the
+// in-memory active map. An external reader can therefore observe `done` on disk a
+// few IO ticks before activeIds() drops to zero — Node 22's libuv ordering does
+// exactly that. Wait for both signals instead of asserting on the instant the file
+// lands; the invariant is "no consumer is left running after the queue drains".
 const raceDeadline = Date.now() + 12000
+let raceDrained = false
 while (Date.now() < raceDeadline) {
   const view = await inspectQueue(cwdRace)
-  if (view.tasks.every(task => task.status !== 'queued' && task.status !== 'running')) break
+  const settled = view.tasks.every(task => task.status !== 'queued' && task.status !== 'running')
+  if (settled && activeIds().length === 0) { raceDrained = true; break }
   await new Promise(resolve => setTimeout(resolve, 60))
 }
-ok('back-to-back enqueues stay serial for one workspace', peakInflight === 1 && activeIds().length === 0,
-  JSON.stringify({ peakInflight, active: activeIds() }))
+ok('back-to-back enqueues stay serial for one workspace', peakInflight === 1 && raceDrained,
+  JSON.stringify({ peakInflight, drained: raceDrained, active: activeIds() }))
 ok('both separately enqueued tasks finish', (await inspectQueue(cwdRace)).tasks.every(task => task.status === 'done'),
   JSON.stringify((await inspectQueue(cwdRace)).tasks.map(task => task.status)))
+
+// Budget exhaustion used to be invisible: a unit skipped for over-budget looked the
+// same as any other untouched unit, so a queue row read "done · 0 rewritten" with no
+// clue why. The pipeline now counts skipped/overBudget and the queue keeps them.
+const cwdBudget = await scratch('queue-budget')
+await writeFile(join(cwdBudget, 'u.md'), '随着深度学习不断发展，准确率有了显著提升。\n', 'utf8')
+const budgetCfg = resolveConfig({ cloud: { variants: 2, maxCalls: 1, maxInputChars: 40000, chunkChars: 2000, timeoutMs: 5000, temperature: [0.3] }, pipelineMaxUnits: 8 })
+const budgetStart = await enqueue({ llm, cwd: cwdBudget, cfg: budgetCfg }, { files: ['u.md'] })
+ok('budget-scarce task is accepted', budgetStart.ok, JSON.stringify(budgetStart))
+const budgetDeadline = Date.now() + 8000
+let budgetRow
+while (Date.now() < budgetDeadline) {
+  budgetRow = (await inspectQueue(cwdBudget)).tasks[0]
+  if (budgetRow !== undefined && budgetRow.status !== 'queued' && budgetRow.status !== 'running') break
+  await new Promise(resolve => setTimeout(resolve, 60))
+}
+ok('budget exhaustion is counted instead of hiding in a done row',
+  budgetRow?.status === 'done' && budgetRow.result?.rewritten === 0 &&
+  budgetRow.result?.overBudget === 1 && budgetRow.result?.skipped === 1,
+  JSON.stringify(budgetRow?.result))
 
 async function saveQueue(dir, value) {
   const { writeFile: wf } = await import('node:fs/promises')
