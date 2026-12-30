@@ -68,7 +68,9 @@ jobs:
   # Actions → test → Run workflow, fill in `seed`, and this job reproduces it with the
   # same Node and case count as the nightly matrix. Push/PR/schedule runs skip it.
   property-manual:
-    name: manual property run (seed ${{ github.event.inputs.seed }})
+    # Static job name: on push/schedule runs `github.event.inputs.seed` is empty and
+    # would render as a raw expression in the skipped job's title.
+    name: manual property run (dispatch seed)
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.seed != ''
     runs-on: ubuntu-latest
     steps:
