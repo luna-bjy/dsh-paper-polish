@@ -1452,6 +1452,7 @@ function pipelineTool(config, ctx, llm) {
           snapshot: { type: 'string' },
           lint: { type: 'object', additionalProperties: true },
           preflight: { type: 'object', additionalProperties: true },
+          verify: { type: 'object', additionalProperties: true },
           normalized: { type: 'array', items: { type: 'object', additionalProperties: true } },
           guard: { type: 'object', additionalProperties: true },
           records: { type: 'array', items: { type: 'object', additionalProperties: true } },
@@ -1489,6 +1490,7 @@ function pipelineTool(config, ctx, llm) {
           value.snapshot ? `快照：${value.snapshot} · 段落状态已写入看板（polish_versions action=states）` : '',
           value.lint ? `交付门（polish_lint 成稿）：${value.lint.verdict.toUpperCase()} · FAIL ${value.lint.fail} / WARN ${value.lint.warn} · LaTeX未转义 ${value.lint.latexUnescaped} · 全角混拉丁 ${value.lint.fullwidthInLatin} · 无数据强断 ${value.lint.hedgeNoData}${value.lint.todos?.length ? `｜待修：${value.lint.todos.slice(0, 3).join('；')}` : ''}` : '',
           value.preflight ? `投稿前体检：${value.preflight.verdict.toUpperCase()} · 准备度 ${value.preflight.score}/100 · 阻断 ${value.preflight.blockers.join('、') || '无'} · 建议 ${value.preflight.advisories.join('、') || '无'}${value.preflight.todo.length ? `｜优先修：${value.preflight.todo.slice(0, 2).join('；')}` : ''}` : '',
+          value.verify ? `二次验证（polish_verify）：${String(value.verify.verdict ?? '').toUpperCase()} · 综合质量分 ${value.verify.scoreBefore} → ${value.verify.scoreAfter}（${Number(value.verify.scoreDelta) >= 0 ? '+' : ''}${value.verify.scoreDelta}）· 新引入问题 ${value.verify.introduced?.total ?? 0} 条（high ${value.verify.introduced?.high ?? 0}）${value.verify.reportRel ? ` · 报告 ${value.verify.reportRel}` : ''}` : '',
           `spend: ${value.spend?.calls ?? 0} calls (${value.spend?.inputTokens ?? 0} in / ${value.spend?.outputTokens ?? 0} out)`,
         ])
       },
@@ -1560,6 +1562,45 @@ function pipelineTool(config, ctx, llm) {
               blockers: pf.blockers,
               advisories: pf.advisories,
               todo: pf.todo.slice(0, 8),
+            }
+            // Second-opinion verification: compare the original with the polished
+            // copy the same way polish_verify would, using the same .polishrc policy.
+            const origin = insideWorkspace(where.cwd, rel)
+            if (origin.error === undefined) {
+              const originalBody = await readText(origin.path, exec?.signal)
+              const vr = verifyRevision(originalBody, body, {
+                format: out.format ?? 'tex',
+                ...verifyPolicyFrom(rcEff),
+                rules: {
+                  minRetention: pickLimit(rcEff, 'minRetention', mergedGuard.minRetention ?? 0.55),
+                  maxChangeRatio: pickLimit(rcEff, 'maxChangeRatio', base.maxChangeRatio ?? 0.65),
+                  formulaIsolation: mergedGuard.formulaIsolation !== false,
+                  protectedPhrases: mergedGuard.protectedPhrases ?? [],
+                  forbidden: mergedGuard.forbiddenKeywords ?? [],
+                },
+                ...verifyInputsFrom(rcEff, base),
+              })
+              const verifyHtml = renderVerifyHtml({ ...vr, issues: vr.allIssues ?? vr.issues }, {
+                before: originalBody, after: body, format: out.format ?? 'tex', source: rel,
+              })
+              const digest = createHash('sha1').update(verifyHtml).digest('hex').slice(0, 10)
+              const reportRel = `.dsh-paper-polish/verify/verify-${digest}.html`
+              const written = await writeText(join(where.cwd, reportRel), verifyHtml)
+              out.verify = {
+                verdict: vr.verdict,
+                summary: vr.summary,
+                scoreBefore: vr.scoreBefore,
+                scoreAfter: vr.scoreAfter,
+                scoreDelta: vr.scoreDelta,
+                checks: vr.checks,
+                introduced: vr.introduced,
+                improvedModules: vr.improvedModules,
+                regressedModules: vr.regressedModules,
+                blockers: vr.blockers,
+                warnings: vr.warnings,
+                reportRel: written.ok ? reportRel : '',
+              }
+              if (written.ok) out.artifacts = [...(out.artifacts ?? []), reportRel]
             }
           } catch {
             // no polished copy on disk yet, so nothing to snapshot or lint
@@ -4610,6 +4651,60 @@ function rcDetectorOptions(eff) {
 }
 
 /**
+ * The `.polishrc` `verify` policy (project defaults for `polish_verify`). Only
+ * keys the project actually set are returned, so library defaults stay intact.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {{ checks?: string[], strict?: boolean, maxScoreDrop?: number }} verification policy.
+ */
+function verifyPolicyFrom(eff) {
+  const verify = eff?.verify
+  if (!verify || typeof verify !== 'object') return {}
+  return {
+    ...(Array.isArray(verify.checks) && verify.checks.length > 0 ? { checks: verify.checks } : {}),
+    ...(typeof verify.strict === 'boolean' ? { strict: verify.strict } : {}),
+    ...(Number.isFinite(verify.maxScoreDrop) ? { maxScoreDrop: verify.maxScoreDrop } : {}),
+  }
+}
+
+/**
+ * `.polishrc` limit overrides for the cross-paragraph scanner, shared by
+ * `polish_report`, `polish_discourse` and `polish_verify` so the three agree.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {object} limits fragment (only configured keys).
+ */
+function discourseLimitsFrom(eff) {
+  const limits = eff?.limits ?? {}
+  const out = {}
+  for (const key of ['closerShare', 'transitionShare', 'openerShare', 'rhythmCv', 'loopOverlap', 'minParagraphs']) {
+    if (Number.isFinite(limits[key])) out[key] = limits[key]
+  }
+  return out
+}
+
+/**
+ * Detector knobs for `verifyRevision`, resolved from `.polishrc` and the
+ * resolved plugin config. `polish_verify` and the pipeline's post-run check
+ * both call this, so the same workspace measures both versions identically.
+ * @param {object} eff - effective project config.
+ * @param {object} config - resolved plugin config (sentence thresholds fallback).
+ * @returns {object} options fragment for verifyRevision.
+ */
+function verifyInputsFrom(eff, config) {
+  const rcOpts = rcDetectorOptions(eff)
+  return {
+    threshold: rcOpts.trace.threshold,
+    ...(rcOpts.trace.buzzwords === undefined ? {} : { buzzwords: rcOpts.trace.buzzwords }),
+    ...(rcOpts.humanize.cliches === undefined ? {} : { cliches: rcOpts.humanize.cliches }),
+    ...(rcOpts.humanize.detect === undefined ? {} : { detect: rcOpts.humanize.detect }),
+    ...(rcOpts.lint.hedges === undefined ? {} : { hedges: rcOpts.lint.hedges }),
+    ...(rcOpts.english.acronyms === undefined ? {} : { acronyms: rcOpts.english.acronyms }),
+    discourseLimits: discourseLimitsFrom(eff),
+    maxSentenceWords: pickLimit(eff, 'maxSentenceWords', config.maxSentenceWords ?? 35),
+    maxSentenceChars: pickLimit(eff, 'maxSentenceChars', config.maxSentenceChars ?? 62),
+  }
+}
+
+/**
  * `.polishrc` limits for the structural probes (`polish_template`, `polish_rubric`,
  * `polish_caption`, `polish_bib`) and the scan word lists. Each helper returns only
  * the keys the project actually set, so an unconfigured workspace leaves the
@@ -4752,6 +4847,7 @@ function verifyTool(config, ctx) {
   const emptyResult = (action, extra = {}) => ({
     ok: false, action, mode: 'single', verdict: 'pass', summary: '', format: String(extra.format ?? 'txt'),
     source: '', beforeSource: '', strict: false, scoreBefore: -1, scoreAfter: 0, scoreDelta: 0,
+    maxScoreDrop: 8,
     checks: [], modules: [], blockers: [], warnings: [],
     introduced: { high: 0, medium: 0, low: 0, total: 0 },
     issuesTotal: 0, issuesOmitted: 0, issues: [], paragraphs: [],
@@ -4763,7 +4859,7 @@ function verifyTool(config, ctx) {
   })
   return {
     name: 'polish_verify',
-    description: '检测模块 + 润色结果二次验证 + 可视化报告（纯本地零 token、确定性规则；不改写你的文件）。对「原稿 before / beforeFile vs 润色稿 after / text / file」同时跑两层检测：①保真层（数值/引文/主张强度核对 check + 段落守卫 guardUnit：公式隔离、假设句保护、锁定短语、禁用词、保留率下限）；②质量层 7 个可勾选检测模块（scan 表达可读性、lint 交付写作门、grammar 语法搭配、stats 统计体例、trace AI 痕迹、gpt 句式指纹、humanize 人味六维）。每条问题自动标记 origin 为「润色新引入 introduced」还是「原稿已有 preexisting」，一眼看出润色到底修好了什么、又搞坏了什么。verdict 判定：事实/守卫硬失败必 FAIL；默认（非 strict）新增 lint FAIL、新引入高严重度问题或综合质量分显著下滑记 WARN（strict=true 时这些也判 FAIL）。不给原稿时自动做单稿深度检测；file 是 *.polished.* 时默认自动寻找同名原稿对比。输出一份完全离线、自包含的可视化 HTML 报告（雷达图 + 仪表盘 + 模块对比表 + 可筛选问题清单 + 全文内联词级高亮 diff + 公式隔离核对 + 一键复制 Markdown），默认写入 .dsh-paper-polish/verify/verify-<内容哈希>.html，返回精简结论与路径（加 includeHtml=true 才回传完整 HTML 字符串，避免占满上下文）。自动读取项目 .polishrc.json 与 guard-rules.json（阈值、词表、detect 开关、保留率、锁定短语、禁用词全部同源）。action=modules 列出全部可用检测模块。',
+    description: '检测模块 + 润色结果二次验证 + 可视化报告（纯本地零 token、确定性规则；不改写你的文件）。对「原稿 before / beforeFile vs 润色稿 after / text / file」同时跑两层检测：①保真层（数值/引文/主张强度核对 check + 段落守卫 guardUnit：公式隔离、假设句保护、锁定短语、禁用词、保留率下限）；②质量层 9 个可勾选检测模块（scan 表达可读性、lint 交付写作门、grammar 语法搭配、stats 统计体例、english 英文学术写作教练、discourse 跨段模板、trace AI 痕迹、gpt 句式指纹、humanize 人味六维）。每条问题自动标记 origin 为「润色新引入 introduced」还是「原稿已有 preexisting」，一眼看出润色到底修好了什么、又搞坏了什么。verdict 判定：事实/守卫硬失败必 FAIL；默认（非 strict）新增 lint FAIL、新引入高严重度问题或综合质量分显著下滑记 WARN（strict=true 时这些也判 FAIL）。不给原稿时自动做单稿深度检测；file 是 *.polished.* 时默认自动寻找同名原稿对比。输出一份完全离线、自包含的可视化 HTML 报告（雷达图 + 仪表盘 + 模块对比表 + 可筛选问题清单 + 全文内联词级高亮 diff + 公式隔离核对 + 一键复制 Markdown），默认写入 .dsh-paper-polish/verify/verify-<内容哈希>.html，返回精简结论与路径（加 includeHtml=true 才回传完整 HTML 字符串，避免占满上下文）。自动读取项目 .polishrc.json 与 guard-rules.json（阈值、词表、detect 开关、保留率、锁定短语、禁用词全部同源；.polishrc 的 verify 段可设项目默认 checks/strict/maxScoreDrop，本次调用参数优先）。action=modules 列出全部可用检测模块。',
     parameters: {
       action: { type: 'string', enum: ['verify', 'modules'], description: 'verify（默认）：二次验证/检测并生成可视化报告；modules：列出可用检测模块清单。' },
       before: { type: 'string', description: '原稿文本（对比模式）。未给 beforeFile/before 且 file 为 *.polished.* 时会尝试自动匹配原稿。' },
@@ -4773,9 +4869,9 @@ function verifyTool(config, ctx) {
       text: { type: 'string', description: '润色后文本（未给 after 时使用）。' },
       file: { type: 'string', description: '润色后文件路径（相对工作区；未给 afterFile 时使用，支持 .docx 只读）。' },
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: '格式（tex/typ/md/txt）；不给则按文件扩展名或 tex 默认推断。' },
-      checks: { type: 'array', items: { type: 'string' }, description: '质量检测模块子集：scan, lint, grammar, stats, trace, gpt, humanize。默认全部 7 个。' },
-      strict: { type: 'boolean', description: 'true 时，新增 lint FAIL、新增高严重度问题或综合质量分下滑超 maxScoreDrop 也判 fail；默认 false（这些只给 warn，仅事实/守卫硬失败给 fail）。' },
-      maxScoreDrop: { type: 'number', description: '综合质量分允许下滑的最大分值，默认 8。' },
+      checks: { type: 'array', items: { type: 'string' }, description: '质量检测模块子集：scan, lint, grammar, stats, english, discourse, trace, gpt, humanize。默认全部 9 个（未给时读 .polishrc verify.checks，再退回默认）。' },
+      strict: { type: 'boolean', description: 'true 时，新增 lint FAIL、新增高严重度问题或综合质量分下滑超 maxScoreDrop 也判 fail；未给时读 .polishrc verify.strict，再退回 false（这些只给 warn，仅事实/守卫硬失败给 fail）。' },
+      maxScoreDrop: { type: 'number', description: '综合质量分允许下滑的最大分值；未给时读 .polishrc verify.maxScoreDrop，再退回 8。' },
       minRetention: { type: 'number', description: '内容保留率下限（0-1），默认读 .polishrc / guard-rules 或 0.55。' },
       protectedPhrases: { type: 'array', items: { type: 'string' }, description: '额外指定的锁定短语（不给时读配置合并结果）。' },
       forbidden: { type: 'array', items: { type: 'string' }, description: '额外指定的禁用词（不给时读配置合并结果）。' },
@@ -4803,6 +4899,7 @@ function verifyTool(config, ctx) {
           scoreBefore: { type: 'number' },
           scoreAfter: { type: 'number' },
           scoreDelta: { type: 'number' },
+          maxScoreDrop: { type: 'number' },
           checks: { type: 'array', items: { type: 'string' } },
           modules: { type: 'array', items: moduleSchema },
           blockers: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { code: { type: 'string' }, detail: { type: 'string' }, fix: { type: 'string' }, source: { type: 'string' } } } },
@@ -4915,7 +5012,7 @@ function verifyTool(config, ctx) {
 
       const rc = await projectConfig(ctx, exec)
       const eff = rc.merged?.effective ?? {}
-      const rcOpts = rcDetectorOptions(eff)
+      const rcVerify = verifyPolicyFrom(eff)
       const asList = (value) => {
         if (Array.isArray(value)) return value.map(String)
         if (Array.isArray(value?.replace)) return value.replace.map(String)
@@ -4937,19 +5034,13 @@ function verifyTool(config, ctx) {
       }
       const report = verifyRevision(beforeRaw, afterRaw, {
         format,
-        ...(args?.checks === undefined ? {} : { checks: args.checks }),
-        strict: args?.strict === true,
-        ...(args?.maxScoreDrop !== undefined ? { maxScoreDrop: args.maxScoreDrop } : {}),
+        ...(args?.checks !== undefined ? { checks: args.checks } : (rcVerify.checks === undefined ? {} : { checks: rcVerify.checks })),
+        strict: args?.strict !== undefined ? args.strict === true : rcVerify.strict === true,
+        ...(args?.maxScoreDrop !== undefined ? { maxScoreDrop: args.maxScoreDrop } : (rcVerify.maxScoreDrop === undefined ? {} : { maxScoreDrop: rcVerify.maxScoreDrop })),
         limit: args?.limit ?? 40,
         diffLimit: args?.diffLimit ?? 60,
         rules,
-        threshold: rcOpts.trace.threshold,
-        ...(rcOpts.trace.buzzwords === undefined ? {} : { buzzwords: rcOpts.trace.buzzwords }),
-        ...(rcOpts.humanize.cliches === undefined ? {} : { cliches: rcOpts.humanize.cliches }),
-        ...(rcOpts.humanize.detect === undefined ? {} : { detect: rcOpts.humanize.detect }),
-        ...(rcOpts.lint.hedges === undefined ? {} : { hedges: rcOpts.lint.hedges }),
-        maxSentenceWords: pickLimit(eff, 'maxSentenceWords', config.maxSentenceWords ?? 35),
-        maxSentenceChars: pickLimit(eff, 'maxSentenceChars', config.maxSentenceChars ?? 62),
+        ...verifyInputsFrom(eff, config),
       })
       report.notes = [...report.notes, ...notesExtra]
 
@@ -5005,6 +5096,7 @@ function verifyTool(config, ctx) {
         scoreBefore: report.scoreBefore,
         scoreAfter: report.scoreAfter,
         scoreDelta: report.scoreDelta,
+        maxScoreDrop: report.maxScoreDrop,
         checks: report.checks,
         modules: report.modules,
         blockers: report.blockers,
@@ -5099,14 +5191,7 @@ function reportTool(config, ctx) {
       const scanBase = withPreset(config, typeof eff.preset === 'string' && eff.preset !== '' ? eff.preset : undefined)
       const lintOverrides = lintOptionsFrom(eff, {})
       const rcOpts = rcDetectorOptions(eff)
-      const discourseLimits = {
-        ...(Number.isFinite(eff.limits?.closerShare) ? { closerShare: eff.limits.closerShare } : {}),
-        ...(Number.isFinite(eff.limits?.transitionShare) ? { transitionShare: eff.limits.transitionShare } : {}),
-        ...(Number.isFinite(eff.limits?.openerShare) ? { openerShare: eff.limits.openerShare } : {}),
-        ...(Number.isFinite(eff.limits?.rhythmCv) ? { rhythmCv: eff.limits.rhythmCv } : {}),
-        ...(Number.isFinite(eff.limits?.loopOverlap) ? { loopOverlap: eff.limits.loopOverlap } : {}),
-        ...(Number.isFinite(eff.limits?.minParagraphs) ? { minParagraphs: eff.limits.minParagraphs } : {}),
-      }
+      const discourseLimits = discourseLimitsFrom(eff)
       let bib = String(args?.bib ?? '')
       if (bib.trim().length === 0 && typeof args?.bibFile === 'string' && args.bibFile !== '') {
         const other = await loadSource(ctx, { file: args.bibFile }, exec, 'REPORT')
@@ -5218,12 +5303,7 @@ function discourseTool(config, ctx) {
       const out = scanDiscourse(loaded.raw, {
         format: loaded.format ?? 'tex',
         limits: {
-          ...(Number.isFinite(eff.limits?.closerShare) ? { closerShare: eff.limits.closerShare } : {}),
-          ...(Number.isFinite(eff.limits?.transitionShare) ? { transitionShare: eff.limits.transitionShare } : {}),
-          ...(Number.isFinite(eff.limits?.openerShare) ? { openerShare: eff.limits.openerShare } : {}),
-          ...(Number.isFinite(eff.limits?.rhythmCv) ? { rhythmCv: eff.limits.rhythmCv } : {}),
-          ...(Number.isFinite(eff.limits?.loopOverlap) ? { loopOverlap: eff.limits.loopOverlap } : {}),
-          ...(Number.isFinite(eff.limits?.minParagraphs) ? { minParagraphs: eff.limits.minParagraphs } : {}),
+          ...discourseLimitsFrom(eff),
           ...(positiveNumber(args?.closerShare) ? { closerShare: args.closerShare } : {}),
           ...(positiveNumber(args?.transitionShare) ? { transitionShare: args.transitionShare } : {}),
           ...(positiveNumber(args?.rhythmCv) ? { rhythmCv: args.rhythmCv } : {}),

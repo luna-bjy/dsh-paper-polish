@@ -70,7 +70,7 @@ function validate(value, schema, path = 'value') {
 
 {
   const all = normaliseChecks(undefined)
-  ok('normaliseChecks: undefined selects all 7 modules', all.checks.length === 7 && all.unknown.length === 0 && all.checks.includes('humanize'))
+  ok('normaliseChecks: undefined selects all 9 modules', all.checks.length === 9 && all.unknown.length === 0 && all.checks.includes('humanize') && all.checks.includes('english') && all.checks.includes('discourse'))
   const subset = normaliseChecks(['scan', 'SCAN', 'bogus'])
   ok('normaliseChecks: deduplicates and drops unknown ids into unknown[]', subset.checks.length === 1 && subset.checks[0] === 'scan' && subset.unknown.join(',') === 'bogus')
   const onlyBad = normaliseChecks(['bogus'])
@@ -233,7 +233,7 @@ const Q_AFTER = `${Q_BEFORE} In the realm of modern AI, it is a testament to car
     }
 
     const mods = await checkTool('action=modules', { action: 'modules' })
-    ok('tool modules: returns all 7 available detectors', mods.ok === true && mods.modules.length === 7 && mods.checks.length === 7)
+    ok('tool modules: returns all 9 available detectors', mods.ok === true && mods.modules.length === 9 && mods.checks.length === 9 && mods.checks.includes('english') && mods.checks.includes('discourse'))
 
     const good = await checkTool('clean compare write=true', { before: CLEAN_BEFORE, after: CLEAN_AFTER })
     ok('tool: clean comparison verdict PASS and HTML written', good.verdict === 'pass' && good.reportPath.endsWith('.html') && (await readFile(good.reportPath, 'utf8')).includes('润色二次验证报告'))

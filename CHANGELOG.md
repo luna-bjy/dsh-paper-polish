@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.53.0 — 2027-01-01
+
+### 新功能 — 二次验证九模块 + `.polishrc verify` 项目策略 + 流水线自动验收
+
+- **`lib/verify.js`：质量层 7 → 9 个模块。** `VERIFY_MODULES` / `DEFAULT_VERIFY_CHECKS` 新增：
+  - `english`（英文学术写作教练）：复用 `assessEnglish`，原样采用其 0–100 分与 `pass/warn` verdict；`hotspots`（`opening_repeat`/`length_uniform`/`nominalisation`/`acronym_unexpanded`/`paragraph_drift`/`move_missing`/`tense_mixed`/`paragraph_cohesion`）归一为 `module:'english'`、`id:kind`、`severity: medium|low` 的问题项；`metrics` 带识别章节、句/段/词数、建议数与未列出数。`acronyms` 允许/强制展开表与 `detect.sentenceRhythm`/`nominalisation` 开关经 `options` 透传。
+  - `discourse`（跨段模板）：复用 `scanDiscourse`，风险分反向归一为质量分 `100 - score`；`rows` 的 `closer-monotony`/`tail-hedge-repetition`/`transition-spam`/`bridge-streak`/`opening-monotony`/`uniform-paragraphs`/`uniform-length`/`loop-paraphrase` 映射为 `id: discourse_<rule>` 的问题项，带首段行号、消息与修法；`metrics` 含风险分、段/句数、段落 CV、模式数与种类数。`discourseLimits` 透传 `.polishrc` 阈值。
+  - 两个新模块默认参与 `normaliseChecks`、前后模块表、综合均分、`introduced/preexisting` 溯源与雷达图（`verify-view.js` 按模块数动态绘制，新增指标中文标签）。`polish_verify` 的 description 与 `checks` 参数说明同步为 9 个模块。
+- **`.polishrc` 新增顶层 `verify` 段**：`{ checks: string[], strict: boolean, maxScoreDrop: number }`。`lib/rc.js normalizeRc` 做白名单/类型校验：`checks` 字符串小写去重、非字符串或空白项忽略并 warning、空列表按默认全部；`strict` 必须布尔；`maxScoreDrop` 必须非负有限数；未知子键/非对象段逐项 warning 且不致命。`mergeRc` 合并进 `effective.verify`、记录 `sources.verify` 与 `overridden`，`describeRc` 显示生效策略。
+- **`index.js` 的新助手**：`verifyPolicyFrom(eff)`、`discourseLimitsFrom(eff)`（`polish_report`/`polish_discourse`/`polish_verify` 三处共用，消除重复）、`verifyInputsFrom(eff, config)`（`.polishrc` 阈值/词表/detect/acronyms/discourse 限值 → `verifyRevision` 选项，`polish_verify` 与流水线验收同源）。`polish_verify` 的 `checks`/`strict`/`maxScoreDrop` 优先级改为「显式参数 > `.polishrc verify` > 内置默认」；返回体新增 `maxScoreDrop` 字段（schema 同步）便于核对。
+- **`polish_pipeline(write=true)` 自动二次验收**：在写 `.polished.*` 并跑完 `lint`/`preflight` 后，把原文件与成稿按 `.polishrc`/`guard-rules` 同一套配置跑 `verifyRevision`（默认 9 模块，受 `verify.checks/strict/maxScoreDrop` 控制），返回值新增 `verify` 对象（`verdict/summary/scoreBefore/scoreAfter/scoreDelta/checks/introduced/improvedModules/regressedModules/blockers/warnings/reportRel`），离线 HTML 报告写入 `.dsh-paper-polish/verify/verify-<内容哈希>.html` 并追加到 `artifacts`；`render` 显示「二次验证（polish_verify）」行。该报告为参考摘要，不阻断流水线写稿，也不改变原有三个产物的名称与内容（`runPipeline` 库层与 `files.mjs` 断言不变）。
+- **文档/文案**：`package.json`（1.53.0 + description）、`README.md`（工具表、verify 章节、v1.53.0 小节、开发验证计数）、`安装说明.md`、`locale/zh.json` 与 `locale/en.json` 的 `meta.description` 从 7 模块更新为 9 模块（含新模块 id）。
+
+### 测试与文档
+
+- 新增 `test/verify2.mjs`（**36 条断言**）：9 模块注册；`english` 命中 `acronym_unexpanded` 且 `acronyms.allow` 豁免；`discourse` 命中模板并验证 `100 - 风险分` 归一、计数/种类指标与 `preexisting`/`regressedModules` 归因；`verifyRevision` 新模块子集与 acronyms 透传；`.polishrc verify` 合法值、非法值逐键 warning、合并来源与 call 层覆盖；挂载 `polish_verify` 的项目默认/显式覆盖/schema/modules 动作；挂载 `polish_pipeline(write=true)`（隔离假 llm）自动生成 `verify` 摘要、遵守 rc、写出并登记 HTML 报告、render 显示验证行、原有三产物不变。
+- `test/verify.mjs` 的默认模块数与 `action:'modules'` 断言从 7 更新为 9（仍 85 条断言）。
+- 全量 **41 套件 / 2014 条断言全绿**（原 40 套件 / 1978 条）。
+
 ## 1.52.0 — 2027-01-01
 
 ### 新功能（分支 `feat/verify-viz`）— 检测模块 + 润色结果二次验证 + 可视化报告

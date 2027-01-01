@@ -10,7 +10,7 @@
 |---|---|---|
 | `polish_scan` | 诊断稿子 | 超长句、AI 味套话（中英词库 140+ 条）、无数据支撑的程度词、名词化、口语、标点/单位/千分位/小数位漂移、术语多写法、“通过…使…”缺主语、句长单调、句首重复、被动密度；0–100 启发式分 |
 | `polish_check` | 改稿守恒校验 | `pass / warn / fail`；数值、引用标记、专名、主张强度的多重集差分；保留率、改动比例、长度比、分数变化、逐句对齐表；`strict:true` 走段落守卫（公式/假设/阈值）；可用 `beforeFile` / `afterFile` 直接对照两份稿子，`.docx` 走只读正文抽取 |
-| `polish_verify` | **二次验证 + 可视化报告（v1.52.0）** | 原稿 vs 润色稿：保真层（数值/引文/专名/主张强度 + 公式字节隔离/假设句/锁定短语/禁用词/保留率）与质量层 7 个可勾选检测模块（scan、lint、grammar、stats、trace、gpt、humanize）双跑对比，每条问题标明「润色新引入 introduced」还是「原稿已有 preexisting」；`verdict`：硬失败必 `fail`，新增 lint FAIL / 新引入高严重度 / 综合质量下滑默认 `warn`（`strict:true` 升 `fail`）；默认写出离线自包含 HTML 报告 `.dsh-paper-polish/verify/verify-<hash>.html`（雷达图 + 仪表盘 + 模块对比表 + 可筛选问题清单 + 全文词级高亮 diff + 公式隔离核对 + 一键复制 Markdown），返回精简 JSON + 路径；`*.polished.*` 自动匹配原稿；无原稿自动转单稿深度检测 |
+| `polish_verify` | **二次验证 + 可视化报告（v1.53.0：9 模块）** | 原稿 vs 润色稿：保真层（数值/引文/专名/主张强度 + 公式字节隔离/假设句/锁定短语/禁用词/保留率）与质量层 9 个可勾选检测模块（scan、lint、grammar、stats、english、discourse、trace、gpt、humanize）双跑对比，每条问题标明「润色新引入 introduced」还是「原稿已有 preexisting」；`verdict`：硬失败必 `fail`，新增 lint FAIL / 新引入高严重度 / 综合质量下滑默认 `warn`（`strict:true` 升 `fail`）；默认写出离线自包含 HTML 报告 `.dsh-paper-polish/verify/verify-<hash>.html`（雷达图 + 仪表盘 + 模块对比表 + 可筛选问题清单 + 全文词级高亮 diff + 公式隔离核对 + 一键复制 Markdown），返回精简 JSON + 路径；`*.polished.*` 自动匹配原稿；无原稿自动转单稿深度检测；`.polishrc` 的 `verify.{checks,strict,maxScoreDrop}` 作为项目默认（单次参数优先）；`polish_pipeline(write=true)` 自动附带 verify 摘要与 HTML 报告产物 |
 | `polish_vocab` | 学术替换词库 | 口语→书面、名词化→动词、套话→平实表述、连接词组，7 个章节的句式骨架 |
 | `polish_math` | 数学静态检查（只告警） | 变量未定义、同一符号两义、大小写混用、单位族混用（mm vs m、K vs °C）、下标与求和起点不一致、花括号/环境不闭合、`\label`–`\eqref` 断链与重号；全部带行号，绝不自动改公式 |
 | `polish_diff` | 改动 Diff 视图 | 词级增删高亮（`<del>/<ins>`）、unified 文本、左右两栏 HTML、独立公式清单；**公式不参与文字 diff**，可写出自包含对照页（`htmlFile` 拒绝 `.docx`/`.docm`，不产伪 Word）；`file` 传 `.docx` 时自动与 `*.polished.docx` 对照，也可用 `polished` 显式指定另一份稿子 |
@@ -647,14 +647,14 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 `test/english.mjs` 扩到 33 断言（含误报防护：一致过去时、图表现在时、已过渡段落均放行），`test/selftest.mjs` 钉住新契约。全量 16 套件 **702 断言全绿**。
 
 
-## 润色二次验证与可视化报告（v1.52.0）
+## 润色二次验证与可视化报告（v1.52.0 起，v1.53.0 九模块 + 项目策略 + 流水线自动验收）
 
 `polish_check` 回答「事实动没动」，`polish_verify` 回答下一个问题：**「改完之后真的变好了吗？润色有没有引入新的问题？」** 它纯本地确定性运行（零 token），不改写用户稿件；唯一写盘动作是把报告写进插件自己的 `.dsh-paper-polish/verify/`。
 
 ### 两层检测
 
 - **保真层**（有原稿时自动运行）：复用 `check` 的事实核对（数值丢失/新增、引文改变、专名丢失、主张强度上升/下降、改写超限、保留率不足）与 `guardUnit` 守卫（公式字节隔离、假设句保护、锁定短语、禁用词、保留率下限）。硬失败即 **FAIL**。
-- **质量层 7 个可勾选检测模块**（`checks` 参数，默认全跑）：`scan` 表达与可读性、`lint` 交付写作门、`grammar` 语法与搭配、`stats` 统计报告体例、`trace` AI 痕迹、`gpt` GPT 句式指纹、`humanize` 人味六维。全部换算成「0–100，越高越好」的模块分并给出「原稿分 → 润色分 → Δ → improved / unchanged / regressed」。
+- **质量层 9 个可勾选检测模块**（`checks` 参数，默认全跑）：`scan` 表达与可读性、`lint` 交付写作门、`grammar` 语法与搭配、`stats` 统计报告体例、`english` 英文学术写作教练（段落统一/节奏/名词化/缩写/IMRaD move/时态/衔接，全部 advisory，原样分）、`discourse` 跨段模板（连续段同收尾/同起头/均匀节奏/相邻近义重读，按 `100 - 风险分` 归一，分数越高越干净）、`trace` AI 痕迹、`gpt` GPT 句式指纹、`humanize` 人味六维。全部换算成「0–100，越高越好」的模块分并给出「原稿分 → 润色分 → Δ → improved / unchanged / regressed」；新增两模块后雷达图与综合均分自动按 9 维计算。
 - **问题溯源**：改后文本里的每条问题按 `module | id | 原文片段前 36 字` 在原稿结果中查重——原稿已有 → `preexisting`；其余 → **`introduced`（润色新引入）**。这正是「二次验收」最值钱的一栏。
 
 ### 判定规则（透明可预期）
@@ -669,7 +669,8 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 默认写 `.dsh-paper-polish/verify/verify-<内容哈希>.html`（同内容幂等覆盖，不堆文件；`write:false` 关闭；`markdown:true` 另写同名 `.md`；`includeHtml:true` 在返回值附全文；`outDir` 可改子目录，越界由 `insideWorkspace` 拒绝）。HTML 全部内联 CSS + 内联 SVG + 少量原生 JS，零外部网络请求，所有用户文本严格转义（内嵌 JSON 的 `<` 转义为 `\u003c`）：
 
 - 顶部：PASS/WARN/FAIL 徽章、综合分仪表盘（SVG 环形）、6 张核心指标卡（分数对比、保留率/改动比、lint FAIL、新引入问题、公式核对、词数/句数）。
-- **7 模块雷达图（SVG）**：原稿灰色虚线多边形 vs 润色稿彩色多边形；下方模块对比表（得分条、Δ、趋势、判定）与可展开的每模块细项指标。
+- **模块雷达图（SVG）**：原稿灰色虚线多边形 vs 润色稿彩色多边形；下方模块对比表（得分条、Δ、趋势、判定）与可展开的每模块细项指标。
+- **雷达图按实际启用的模块动态绘制**（v1.53.0 起满配 9 轴，`checks` 子集时只画选中的模块）。
 - **可筛选问题清单**：全部 / 仅新引入 / 高 / 中 / 低 + 模块下拉 + 关键词搜索；每条含严重度、来源徽章、模块·规则、行号、原句片段与修复建议。
 - **段落变化概览** + **全文内联词级高亮**（`<del>` 红删除线 / `<ins>` 绿底；公式块单独隔离标色）+ 可展开的原文/润色稿并排全文。
 - **公式隔离核对**：保持不变 / 丢失 / 新增逐条列出。
@@ -683,10 +684,17 @@ polish_verify({ file: 'paper.polished.tex' })                              // �
 polish_verify({ beforeFile: 'paper.tex', file: 'paper.polished.tex', strict: true, markdown: true })
 polish_verify({ text: '一段待检测的润色稿' })                               // 无原稿 → 单稿深度检测报告
 polish_verify({ before, after, checks: ['scan', 'lint', 'gpt', 'humanize'], includeHtml: true, write: false })
-polish_verify({ action: 'modules' })                                       // 列出 7 个可用检测模块
+polish_verify({ action: 'modules' })                                       // 列出 9 个可用检测模块
 ```
 
 自动读取项目配置：`.polishrc.json` 的阈值（`maxSentenceWords` / `maxSentenceChars` / `minRetention` / `maxChangeRatio`）、词表（`cliches` / `buzzwords` / `hedges` / `words.forbidden`）、`detect.*` 开关，以及 `guard-rules.json` 的 `protectedPhrases` / `forbiddenKeywords` / `minRetention`（`guard-rules` 的 `forbiddenKeywords` 经 `mergeRc` 与 `.polishrc` 的 `words.forbidden` 合并去重——本版顺带修复了 `rc.js` 只读 `forbidden` 而漏读 `forbiddenKeywords` 的合并缺陷）。
+
+### v1.53.0 — 项目验证策略、双新维度、流水线自动验收
+
+- **`.polishrc` 的 `verify` 段**：`"verify": { "checks": ["scan","lint","grammar","stats","english","discourse","trace","gpt","humanize"], "strict": false, "maxScoreDrop": 8 }` 作为项目的默认验证策略。`polish_verify` 的本次参数优先于项目值（`checks`/`strict`/`maxScoreDrop` 都按“显式参数 > .polishrc > 内置默认”）；`checks` 小写去重，非字符串/空白条目忽略并告警，未知模块名会在报告 `notes` 中列出；非法 `strict`/`maxScoreDrop` 只忽略该键并给 `configWarnings`。合并进 `effective.verify` 并记录 `sources.verify`，`describeRc` 也会显示。
+- **两个新质量模块**：`english` 复用 `assessEnglish`（0–100 写作教练分，hotspots 归入 medium/low 问题，含 `acronym_unexpanded` 等；`words.acronyms` 白名单/必展开表与 `detect.sentenceRhythm`/`nominalisation` 开关经 `.polishrc` 同源），`discourse` 复用 `scanDiscourse`（风险分反向归一为质量分，`closer-monotony`/`transition-spam`/`opening-monotony`/`uniform-*`/`loop-paraphrase` 等规则映射为 `discourse_*` 问题，`.polishrc` 的 `closerShare`/`transitionShare`/`openerShare`/`rhythmCv`/`loopOverlap`/`minParagraphs` 同源生效）。两模块同样参与 `introduced` / `preexisting` 溯源；在无英文内容或段落样本不足时各行按原库的安全降级（不制造高风险断言）。
+- **`polish_pipeline(write=true)` 自动二次验收**：在已产出 `.polished.*`、跑完 `lint` 与 `preflight` 之后，工具层用同一份 `.polishrc`/`guard-rules` 配置把原文件与成稿交给 `verifyRevision`，返回 `verify` 摘要（`verdict`/`summary`/`scoreBefore→scoreAfter`/`scoreDelta`/`checks`/`introduced`/`improvedModules`/`regressedModules`/`blockers`/`warnings`/`reportRel`），并把离线 HTML 报告写到 `.dsh-paper-polish/verify/verify-<hash>.html` 同时追加进 `artifacts`；`render` 末段直接显示 PASS/WARN/FAIL、质量分变化与新引入问题数。该摘要是**参考报告**，不会阻断流水线写稿，也不会取代 `polish_verify` 按需重跑。
+- **回执与透明**：`polish_verify` 返回值新增 `maxScoreDrop`（生效值）与既有 `strict`/`checks`，可直接核对项目策略是否生效；`verify2.mjs` 覆盖 9 模块、rc 解析/合并/覆盖优先级、工具默认与显式参数、流水线写稿自动验收与 HTML 产物。
 
 ## 旁支开发指南（v1.51.2）
 
@@ -731,7 +739,7 @@ polish_verify({ action: 'modules' })                                       // �
 
 ## 开发验证
 
-一条命令跑全套：`npm test` → **40/40 套件、1978 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
+一条命令跑全套：`npm test` → **41/41 套件、2014 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
 
 - `node test/selftest.mjs` → 17 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；缩写词边界与小数安全切分；英文改写提示词注入段落/章节契约与时态/衔接规则，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 28 passed（挂载 **35 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
@@ -761,6 +769,7 @@ polish_verify({ action: 'modules' })                                       // �
 - `node test/schema-contract.mjs` → 40 passed（v1.51.1/v1.52.0 工具输出契约守卫：全部 35 工具均声明 `output.schema` 与 `output.render`；对 35 个工具跑 145 次真实 `execute` + `render`（TeX 正文 / 无标题英文段落 / 中文 Markdown / 空输入 / 各 action 分支，云端模型与文件写入全部隔离 stub），逐份用内置 JSON Schema 子集校验器比对 `output.schema`（含 `additionalProperties: false`、`required`、`enum`、`oneOf`、嵌套 items）且 `render` 输出非空；显式钉住 `polish_english` 未识别章节返回 `''` 且渲染显示「未识别章节」、`polish_caption` echo 结果带字符串 `note`）
 - `node test/robustness.mjs` → 33 passed（v1.51.2 健壮性与卫生守卫：preset/rubric/template/vocab 对 `constructor`/`toString`/`__proto__` 等继承键回退默认且正常值不变；glossary 的 `__proto__`/`constructor` 分支全链路（创建/重复/覆盖/删除/materialise/branchRows/sync/write/push）不污染 `Object.prototype` 且 `branches` 为 null 原型；state 忽略未知 verdict/kind；8 路并发 `writeText` 同路径全部成功、最终内容为最后一个写入者且无 `.tmp-*` 残留、拒绝把纯文本写入 `.docx`；两份 locale JSON 都声明当前工具数（三十四个/thirty-four）并点名全部已挂载工具——新增工具若忘更新 locale 这里会直接红）
 - `node test/verify.mjs` → 85 passed（v1.52.0 二次验证 + 可视化报告：normaliseChecks 子集与未知 id；良性去套话判 PASS（length_shrank 仅作 informational 参考不改判定）；数值增删 / 公式漂移 / 锁定短语 / 禁用词必 FAIL 且 blocker code 去重；仅质量倒退（GPT 腔灌水）默认 WARN、strict=true 升 FAIL；preexisting vs introduced 溯源、maxScoreDrop、limit/omitted、非枚举 allIssues；单稿模式与空输入安全；确定性；HTML 自包含无外链、含 SVG 雷达图与内联 diff、恶意 `</script>` 与 `<img onerror>` 被转义、内嵌 Markdown JSON 可解析；Markdown 表格管道转义；挂载工具：modules 动作、写盘幂等（同内容同文件不堆积）、markdown 伴生文件、includeHtml 不写盘、*.polished.* 自动匹配原稿、autoOriginal=false、缺失 beforeFile / 润色稿报错、outDir 越界拒绝、.polishrc words.forbidden 与 guard-rules.json forbiddenKeywords 同源贯通、mergeRc 字段名契约；每个分支过 output.schema 与 render）
+- `node test/verify2.mjs` → 36 passed（v1.53.0 九模块 + 项目策略 + 流水线自动验收：新 `english`/`discourse` 模块命中、分值与指标归一、acronyms 白名单、introduced/preexisting 与 regressedModules；`.polishrc` verify 的 checks 大小写去重、strict/maxScoreDrop 合法/非法值逐键告警、mergeRc 来源与 call 覆盖；挂载工具检查输出 schema、rc 默认生效、显式参数覆盖、configPath 回执、modules 动作列出 9 个；流水线写稿后 verify 摘要、`.polishrc verify.checks` 生效、HTML 报告产物落盘并进入 artifacts、render 显示验证行）
 - `node test/rc-sections-glossary.mjs` → 53 passed（v1.47 结构与术语：库层覆盖 `sections.require` 的 promote / demote / 未知名称追加 / 字面转义与共享模板不变、`tolerateEmpty` 对象与数组形式、`withProjectEntries` 的追加/去重/不变性/冲突/auditText；真实挂载层用 `.polishrc.json` 驱动 `polish_template`（rc 生效 + `requireSections` 覆盖）、`polish_glossary`（show / audit / conflicts / add / remove / rc 条目永不落盘）、`polish_rewrite`（rc 术语注入计数 + `target` 默认与显式 `auto`）、`polish_pipeline`（项目术语冲突直接 blocked-conflict）、`polish_report` / `polish_preflight` / `polish_audit` 同源、`polish_caption` 默认语言与显式覆盖、非法 section 开关 warning）
 - `node test/rc.mjs` → 44 passed（`.polishrc`：行/块注释与尾逗号可解析、字符串里的 `//`（URL）不被误删、未知键进 ignoredKeys 且不致命、非法阈值只忽略该键并 warning、`passiveLimit>1` 视为占比并 clamp、extend 与 replace 同时给出时 replace 优先并报冲突、四层优先级各覆盖一次且 `sources`/`overridden` 可回答「谁定的」、guard-rules 的 forbidden 与 rc 的 forbidden 合并去重并声明、acronyms.allow/deny 分列、detect 只接受已知白名单布尔、vocabulary 三态 builtin/extended/replaced、向上发现与显式路径越界拒绝、空配置也产出完整形状）
 - `node test/panel2.mjs` → 27 passed（面板增强：引用支撑矩阵渲染带 a11y 标签与键盘可达、缺口行高亮、无数据时给引导而非空白、主张文本被 HTML 转义、按 kind 分组并给出整组否决/保留、数值变化被 `factwarn` 标记且 diff 里数字加底纹、跳过的行自成一组、dry-run 条显示采纳/跳过计数、画像卡显示样本数与置信、90 行分组窗口放宽到 80 而扁平变更仍限 12、`<details>` 标签闭合平衡）

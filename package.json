@@ -1,7 +1,7 @@
 {
   "name": "dsh-paper-polish",
-  "version": "1.52.0",
-  "description": "论文润色闭环（35 工具，支持 .docx 只读体检）：本地确定性诊断（scan / check / math / refs / rubric / template / trace / gpt / humanize / lint / caption / bib / grammar / stats / preflight / report / discourse / figmatch / voice / english / verify 等）与云端编排改写（rewrite / review / models），含术语表、守卫规则、快照回退、翻译、后台队列、项目 .polishrc 配置与审计面板；v1.52.0 新增 polish_verify（检测模块 + 润色二次验证 + 离线自包含可视化 HTML 报告：保真层 + 7 个质量检测模块前后对比、introduced/preexisting 问题溯源、雷达图/仪表盘/可筛选清单/词级 diff，*.polished.* 自动匹配原稿），并修复 mergeRc 漏读 guard-rules.json forbiddenKeywords。",
+  "version": "1.53.0",
+  "description": "论文润色闭环（35 工具，支持 .docx 只读体检）：本地确定性诊断（scan / check / math / refs / rubric / template / trace / gpt / humanize / lint / caption / bib / grammar / stats / preflight / report / discourse / figmatch / voice / english / verify 等）与云端编排改写（rewrite / review / models），含术语表、守卫规则、快照回退、翻译、后台队列、项目 .polishrc 配置与审计面板；v1.53.0 扩展 polish_verify（v1.52 起：保真层 + 二次验证 + 离线可视化 HTML 报告）：质量层由 7 个扩到 9 个模块（新增 english 英文学术写作教练、discourse 跨段模板，introduced/preexisting 溯源与雷达图同步）；新增 .polishrc verify.{checks,strict,maxScoreDrop} 项目策略（单次参数优先）；polish_pipeline(write=true) 成稿后自动跑二次验证并附 verify 摘要与离线 HTML 报告产物。",
   "icon": "icon.svg",
   "type": "module",
   "main": "index.js",
