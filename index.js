@@ -36,6 +36,7 @@ import { routingTable, UNIT_KINDS, UNIT_LABELS } from './lib/router.js'
 import { insideWorkspace, readText, writeText } from './lib/store.js'
 import { extractDocxText, isDocxName } from './lib/docx.js'
 import { readdir, readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { join, relative, sep } from 'node:path'
 import { auditRubric, RUBRIC_IDS } from './lib/rubric.js'
 import { checkRefs, REF_KINDS } from './lib/refs.js'
@@ -73,6 +74,8 @@ import { scanDiscourse, discourseBlock } from './lib/discourse.js'
 import { checkFigureNumbers, figmatchTodos } from './lib/figmatch.js'
 import { loadProfile, refreshBaseline, recordDecision, deriveHabits, resetProfile, voicePromptBlock } from './lib/voice-store.js'
 import { findRc, parseRc, normalizeRc, mergeRc, limit as pickLimit } from './lib/rc.js'
+import { verifyRevision, summarizeVerify, VERIFY_MODULES } from './lib/verify.js'
+import { renderVerifyHtml, renderVerifyMarkdown } from './lib/verify-view.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -4724,6 +4727,311 @@ async function projectConfig(ctx, exec) {
 }
 
 /**
+ * Second-opinion verification of a polish result with visual reporting.
+ * Pure local computation on the verification itself (zero model calls).
+ */
+function verifyTool(config, ctx) {
+  const moduleSchema = {
+    type: 'object', additionalProperties: false,
+    properties: {
+      id: { type: 'string' },
+      label: { type: 'string' },
+      hint: { type: 'string' },
+      scoreBefore: { type: 'number' },
+      scoreAfter: { type: 'number' },
+      delta: { type: 'number' },
+      status: { type: 'string', enum: ['improved', 'unchanged', 'regressed', 'na'] },
+      verdictBefore: { type: 'string' },
+      verdictAfter: { type: 'string' },
+      countsBefore: { type: 'object', additionalProperties: true },
+      countsAfter: { type: 'object', additionalProperties: true },
+      metricsBefore: { type: 'object', additionalProperties: true },
+      metricsAfter: { type: 'object', additionalProperties: true },
+    },
+  }
+  const emptyResult = (action, extra = {}) => ({
+    ok: false, action, mode: 'single', verdict: 'pass', summary: '', format: String(extra.format ?? 'txt'),
+    source: '', beforeSource: '', strict: false, scoreBefore: -1, scoreAfter: 0, scoreDelta: 0,
+    checks: [], modules: [], blockers: [], warnings: [],
+    introduced: { high: 0, medium: 0, low: 0, total: 0 },
+    issuesTotal: 0, issuesOmitted: 0, issues: [], paragraphs: [],
+    formulas: { before: 0, after: 0, unchanged: 0, lost: [], added: [] },
+    guard: { verdict: 'skipped', flagged: false, retention: 0, keepRatio: 0, changeRatio: 0, minRetention: 0.55, maxChangeRatio: 0.65, reasons: [] },
+    metrics: {}, reportPath: '', reportRel: '', markdownPath: '', html: '', htmlChars: 0,
+    notes: [], note: '', error: '',
+    ...extra,
+  })
+  return {
+    name: 'polish_verify',
+    description: '检测模块 + 润色结果二次验证 + 可视化报告（纯本地零 token、确定性规则；不改写你的文件）。对「原稿 before / beforeFile vs 润色稿 after / text / file」同时跑两层检测：①保真层（数值/引文/主张强度核对 check + 段落守卫 guardUnit：公式隔离、假设句保护、锁定短语、禁用词、保留率下限）；②质量层 7 个可勾选检测模块（scan 表达可读性、lint 交付写作门、grammar 语法搭配、stats 统计体例、trace AI 痕迹、gpt 句式指纹、humanize 人味六维）。每条问题自动标记 origin 为「润色新引入 introduced」还是「原稿已有 preexisting」，一眼看出润色到底修好了什么、又搞坏了什么。verdict 判定：事实/守卫硬失败必 FAIL；默认（非 strict）新增 lint FAIL、新引入高严重度问题或综合质量分显著下滑记 WARN（strict=true 时这些也判 FAIL）。不给原稿时自动做单稿深度检测；file 是 *.polished.* 时默认自动寻找同名原稿对比。输出一份完全离线、自包含的可视化 HTML 报告（雷达图 + 仪表盘 + 模块对比表 + 可筛选问题清单 + 全文内联词级高亮 diff + 公式隔离核对 + 一键复制 Markdown），默认写入 .dsh-paper-polish/verify/verify-<内容哈希>.html，返回精简结论与路径（加 includeHtml=true 才回传完整 HTML 字符串，避免占满上下文）。自动读取项目 .polishrc.json 与 guard-rules.json（阈值、词表、detect 开关、保留率、锁定短语、禁用词全部同源）。action=modules 列出全部可用检测模块。',
+    parameters: {
+      action: { type: 'string', enum: ['verify', 'modules'], description: 'verify（默认）：二次验证/检测并生成可视化报告；modules：列出可用检测模块清单。' },
+      before: { type: 'string', description: '原稿文本（对比模式）。未给 beforeFile/before 且 file 为 *.polished.* 时会尝试自动匹配原稿。' },
+      beforeFile: { type: 'string', description: '原稿文件路径（相对工作区，支持 .tex/.typ/.md/.txt 以及 .docx 只读抽取）。' },
+      after: { type: 'string', description: '润色后文本（与 text 等价，优先于 text；方便直接传 before/after 对）。' },
+      afterFile: { type: 'string', description: '润色后文件路径（与 file 等价，优先于 file）。' },
+      text: { type: 'string', description: '润色后文本（未给 after 时使用）。' },
+      file: { type: 'string', description: '润色后文件路径（相对工作区；未给 afterFile 时使用，支持 .docx 只读）。' },
+      format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: '格式（tex/typ/md/txt）；不给则按文件扩展名或 tex 默认推断。' },
+      checks: { type: 'array', items: { type: 'string' }, description: '质量检测模块子集：scan, lint, grammar, stats, trace, gpt, humanize。默认全部 7 个。' },
+      strict: { type: 'boolean', description: 'true 时，新增 lint FAIL、新增高严重度问题或综合质量分下滑超 maxScoreDrop 也判 fail；默认 false（这些只给 warn，仅事实/守卫硬失败给 fail）。' },
+      maxScoreDrop: { type: 'number', description: '综合质量分允许下滑的最大分值，默认 8。' },
+      minRetention: { type: 'number', description: '内容保留率下限（0-1），默认读 .polishrc / guard-rules 或 0.55。' },
+      protectedPhrases: { type: 'array', items: { type: 'string' }, description: '额外指定的锁定短语（不给时读配置合并结果）。' },
+      forbidden: { type: 'array', items: { type: 'string' }, description: '额外指定的禁用词（不给时读配置合并结果）。' },
+      write: { type: 'boolean', description: '是否把 HTML 报告写入工作区文件，默认 true；write=false 只返回结果不写盘。' },
+      outDir: { type: 'string', description: '报告输出目录（相对工作区），默认 .dsh-paper-polish/verify。' },
+      markdown: { type: 'boolean', description: 'true 时除 HTML 外再写一份同名 .md 报告，默认 false。' },
+      includeHtml: { type: 'boolean', description: 'true 时在返回值 html 字段附上完整 HTML 字符串，默认 false（只给路径省 token）。' },
+      limit: { type: 'integer', description: '返回 JSON 中 issues 最多条数（默认 40；HTML 报告始终展示完整清单）。' },
+      diffLimit: { type: 'integer', description: '段落概览最多保留段数，默认 60。' },
+      autoOriginal: { type: 'boolean', description: 'file 为 *.polished.* 且未给原稿时是否自动匹配同名原稿，默认 true。' },
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' },
+          action: { type: 'string' },
+          mode: { type: 'string', enum: ['single', 'compare'] },
+          verdict: { type: 'string', enum: ['pass', 'warn', 'fail'] },
+          summary: { type: 'string' },
+          format: { type: 'string' },
+          source: { type: 'string' },
+          beforeSource: { type: 'string' },
+          strict: { type: 'boolean' },
+          scoreBefore: { type: 'number' },
+          scoreAfter: { type: 'number' },
+          scoreDelta: { type: 'number' },
+          checks: { type: 'array', items: { type: 'string' } },
+          modules: { type: 'array', items: moduleSchema },
+          blockers: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { code: { type: 'string' }, detail: { type: 'string' }, fix: { type: 'string' }, source: { type: 'string' } } } },
+          warnings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { code: { type: 'string' }, detail: { type: 'string' }, fix: { type: 'string' }, source: { type: 'string' } } } },
+          introduced: { type: 'object', additionalProperties: false, properties: { high: { type: 'integer' }, medium: { type: 'integer' }, low: { type: 'integer' }, total: { type: 'integer' } } },
+          issuesTotal: { type: 'integer' },
+          issuesOmitted: { type: 'integer' },
+          issues: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              module: { type: 'string' }, id: { type: 'string' },
+              severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+              level: { type: 'string' },
+              origin: { type: 'string', enum: ['introduced', 'preexisting', 'single'] },
+              line: { type: 'integer' }, unit: { type: 'integer' },
+              message: { type: 'string' }, fix: { type: 'string' }, excerpt: { type: 'string' },
+            },
+          } },
+          paragraphs: { type: 'array', items: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              index: { type: 'integer' }, change: { type: 'string' }, similarity: { type: 'number' },
+              added: { type: 'integer' }, removed: { type: 'integer' },
+              beforeChars: { type: 'integer' }, afterChars: { type: 'integer' },
+              beforePreview: { type: 'string' }, afterPreview: { type: 'string' },
+            },
+          } },
+          formulas: { type: 'object', additionalProperties: false, properties: { before: { type: 'integer' }, after: { type: 'integer' }, unchanged: { type: 'integer' }, lost: { type: 'array', items: { type: 'string' } }, added: { type: 'array', items: { type: 'string' } } } },
+          guard: { type: 'object', additionalProperties: false, properties: {
+            verdict: { type: 'string' }, flagged: { type: 'boolean' }, retention: { type: 'number' }, keepRatio: { type: 'number' },
+            changeRatio: { type: 'number' }, minRetention: { type: 'number' }, maxChangeRatio: { type: 'number' },
+            reasons: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { kind: { type: 'string' }, detail: { type: 'string' }, fix: { type: 'string' } } } },
+          } },
+          metrics: { type: 'object', additionalProperties: true },
+          reportPath: { type: 'string' },
+          reportRel: { type: 'string' },
+          markdownPath: { type: 'string' },
+          html: { type: 'string' },
+          htmlChars: { type: 'integer' },
+          notes: { type: 'array', items: { type: 'string' } },
+          note: { type: 'string' },
+          error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
+        },
+      },
+      render: (_args, v) => {
+        if (v.error) return text([`VERIFY: ${v.error}`])
+        if (v.action === 'modules') {
+          return text([
+            `可用检测模块（${(v.modules ?? []).length} 个，纯本地零 token）：`,
+            ...(v.modules ?? []).map(m => `  - ${m.id.padEnd(10)} ${m.label}：${m.hint}`),
+            v.note,
+          ])
+        }
+        const lines = summarizeVerify(v)
+        lines.push(`问题清单返回 ${(v.issues ?? []).length} / ${v.issuesTotal ?? 0} 条。`)
+        if (v.reportPath) lines.push(`可视化 HTML 报告：${v.reportRel || v.reportPath}`)
+        if (v.markdownPath) lines.push(`Markdown 报告：${v.markdownPath}`)
+        if (v.note) lines.push(v.note)
+        return text(lines)
+      },
+    },
+    async execute(args, exec) {
+      const action = args?.action === 'modules' ? 'modules' : 'verify'
+      if (action === 'modules') {
+        const modules = VERIFY_MODULES.map(row => ({
+          id: row.id, label: row.label, hint: row.hint, scoreBefore: -1, scoreAfter: 0, delta: 0, status: 'na',
+          verdictBefore: '', verdictAfter: '', countsBefore: {}, countsAfter: {}, metricsBefore: {}, metricsAfter: {},
+        }))
+        return emptyResult('modules', { ok: true, modules, checks: modules.map(m => m.id), note: '以上模块均本地确定性运行；verifiable 保真层（数值/公式/引文/守卫）在有 before 时自动附加。' })
+      }
+      const formatArg = args?.format
+      const afterArgs = (args?.after !== undefined && String(args.after).trim() !== '')
+        ? { text: String(args.after), ...(formatArg ? { format: formatArg } : {}) }
+        : (args?.afterFile ? { file: String(args.afterFile), ...(formatArg ? { format: formatArg } : {}) }
+          : (args?.file ? { file: String(args.file), ...(formatArg ? { format: formatArg } : {}) }
+            : { text: String(args?.text ?? ''), ...(formatArg ? { format: formatArg } : {}) }))
+      const afterLoaded = await loadSource(ctx, afterArgs, exec, 'VERIFY')
+      if (afterLoaded.error !== undefined) {
+        return emptyResult('verify', { format: formatArg ?? 'txt', error: `润色稿读取失败：${afterLoaded.error}（请传 after 文本，或 file/text 指定润色稿）` })
+      }
+      const afterRaw = afterLoaded.raw
+      const format = afterLoaded.format ?? formatArg ?? 'txt'
+
+      // Resolve `before` explicitly, else try matching `*.polished.*` source.
+      let beforeRaw = ''
+      let beforeSource = ''
+      const notesExtra = []
+      if (args?.before !== undefined && String(args.before).trim() !== '') {
+        beforeRaw = String(args.before)
+        beforeSource = '(inline before)'
+      } else if (args?.beforeFile !== undefined && String(args.beforeFile).trim() !== '') {
+        const beforeLoaded = await loadSource(ctx, { file: String(args.beforeFile), ...(formatArg ? { format: formatArg } : {}) }, exec, 'VERIFY_BEFORE')
+        if (beforeLoaded.error !== undefined) {
+          return emptyResult('verify', { format, source: afterLoaded.source || '(inline)', error: `原稿读取失败：${beforeLoaded.error}` })
+        }
+        beforeRaw = beforeLoaded.raw
+        beforeSource = beforeLoaded.source || String(args.beforeFile)
+      } else if (args?.autoOriginal !== false && typeof args?.file === 'string' && args.file.includes('.polished.')) {
+        const candidate = args.file.replace('.polished.', '.')
+        const beforeLoaded = await loadSource(ctx, { file: candidate }, exec, 'VERIFY_BEFORE')
+        if (beforeLoaded.error === undefined && beforeLoaded.raw.trim().length > 0) {
+          beforeRaw = beforeLoaded.raw
+          beforeSource = beforeLoaded.source || candidate
+          notesExtra.push(`自动匹配同名原稿：${candidate}（传 beforeFile 可指定其他原稿，或 autoOriginal=false 关闭自动匹配）。`)
+        } else {
+          notesExtra.push(`未找到同名原稿 ${candidate}，已按单稿检测（可传 before 或 beforeFile 指定原稿）。`)
+        }
+      }
+
+      const rc = await projectConfig(ctx, exec)
+      const eff = rc.merged?.effective ?? {}
+      const rcOpts = rcDetectorOptions(eff)
+      const asList = (value) => {
+        if (Array.isArray(value)) return value.map(String)
+        if (Array.isArray(value?.replace)) return value.replace.map(String)
+        if (Array.isArray(value?.extend)) return value.extend.map(String)
+        return undefined
+      }
+      const protectedPhrases = args?.protectedPhrases !== undefined
+        ? asList(args.protectedPhrases)
+        : (asList(rcWordList(eff, 'protectedPhrases')) ?? config.guard?.protectedPhrases ?? [])
+      const forbidden = args?.forbidden !== undefined
+        ? asList(args.forbidden)
+        : ((Array.isArray(rc.merged?.forbidden) && rc.merged.forbidden.length > 0) ? rc.merged.forbidden : (config.forbidden ?? []))
+      const rules = {
+        minRetention: args?.minRetention ?? pickLimit(eff, 'minRetention', config.guard?.minRetention ?? 0.55),
+        maxChangeRatio: args?.maxChangeRatio ?? pickLimit(eff, 'maxChangeRatio', config.maxChangeRatio ?? 0.65),
+        formulaIsolation: config.guard?.formulaIsolation !== false,
+        protectedPhrases: protectedPhrases ?? [],
+        forbidden: forbidden ?? [],
+      }
+      const report = verifyRevision(beforeRaw, afterRaw, {
+        format,
+        ...(args?.checks === undefined ? {} : { checks: args.checks }),
+        strict: args?.strict === true,
+        ...(args?.maxScoreDrop !== undefined ? { maxScoreDrop: args.maxScoreDrop } : {}),
+        limit: args?.limit ?? 40,
+        diffLimit: args?.diffLimit ?? 60,
+        rules,
+        threshold: rcOpts.trace.threshold,
+        ...(rcOpts.trace.buzzwords === undefined ? {} : { buzzwords: rcOpts.trace.buzzwords }),
+        ...(rcOpts.humanize.cliches === undefined ? {} : { cliches: rcOpts.humanize.cliches }),
+        ...(rcOpts.humanize.detect === undefined ? {} : { detect: rcOpts.humanize.detect }),
+        ...(rcOpts.lint.hedges === undefined ? {} : { hedges: rcOpts.lint.hedges }),
+        maxSentenceWords: pickLimit(eff, 'maxSentenceWords', config.maxSentenceWords ?? 35),
+        maxSentenceChars: pickLimit(eff, 'maxSentenceChars', config.maxSentenceChars ?? 62),
+      })
+      report.notes = [...report.notes, ...notesExtra]
+
+      // Render from the full issue list (before slicing for the JSON channel).
+      const html = renderVerifyHtml({ ...report, issues: report.allIssues ?? report.issues }, {
+        before: beforeRaw, after: afterRaw, format, source: afterLoaded.source || '(inline)',
+      })
+      const md = args?.markdown === true ? renderVerifyMarkdown({ ...report, issues: report.allIssues ?? report.issues }) : ''
+
+      let reportPath = ''
+      let reportRel = ''
+      let markdownPath = ''
+      let writeNote = ''
+      if (args?.write !== false) {
+        const where = await workspaceOf(ctx, exec)
+        if (where.error !== undefined) {
+          writeNote = `未写盘（无法定位工作目录：${where.error}）；可加 includeHtml=true 取完整 HTML。`
+        } else {
+          const dirRel = String(args?.outDir ?? '.dsh-paper-polish/verify').trim() || '.dsh-paper-polish/verify'
+          const dirLoc = insideWorkspace(where.cwd, dirRel)
+          if (dirLoc.error !== undefined) {
+            writeNote = `报告目录被拒绝（${dirLoc.error}），未写盘。`
+          } else {
+            // Deterministic name: same report content → same file, no pile-up.
+            const digest = createHash('sha1').update(html).digest('hex').slice(0, 10)
+            const htmlPath = join(dirLoc.path, `verify-${digest}.html`)
+            const written = await writeText(htmlPath, html)
+            if (written.ok) {
+              reportPath = htmlPath
+              reportRel = relative(where.cwd, htmlPath).split(sep).join('/')
+            } else {
+              writeNote = `HTML 写入失败：${written.error ?? '未知原因'}`
+            }
+            if (md.length > 0 && written.ok) {
+              const mdFile = `${htmlPath.slice(0, -5)}.md`
+              const mdWritten = await writeText(mdFile, md)
+              if (mdWritten.ok) markdownPath = mdFile
+            }
+          }
+        }
+      }
+
+      return {
+        ok: true,
+        action: 'verify',
+        mode: report.mode,
+        verdict: report.verdict,
+        summary: report.summary,
+        format: report.format,
+        source: afterLoaded.source || '(inline)',
+        beforeSource: beforeSource || (report.mode === 'compare' ? '(before)' : ''),
+        strict: report.strict,
+        scoreBefore: report.scoreBefore,
+        scoreAfter: report.scoreAfter,
+        scoreDelta: report.scoreDelta,
+        checks: report.checks,
+        modules: report.modules,
+        blockers: report.blockers,
+        warnings: report.warnings,
+        introduced: report.introduced,
+        issuesTotal: report.issuesTotal,
+        issuesOmitted: report.issuesOmitted,
+        issues: report.issues,
+        paragraphs: report.paragraphs,
+        formulas: report.formulas,
+        guard: report.guard,
+        metrics: report.metrics,
+        reportPath,
+        reportRel,
+        markdownPath,
+        html: args?.includeHtml === true ? html : '',
+        htmlChars: html.length,
+        notes: report.notes,
+        note: writeNote,
+        error: '',
+        ...configReceipt(rc),
+      }
+    },
+  }
+}
+
+/**
  * One-pass report: every zero-token probe flattened into one ranked work queue.
  */
 function reportTool(config, ctx) {
@@ -5163,6 +5471,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.tools.register(withSanitize(figmatchTool(cfg, ctx))), 'paper-polish: polish_figmatch tool')
   ctx.effect(() => ctx.tools.register(withSanitize(voiceTool(cfg, ctx))), 'paper-polish: polish_voice tool')
   ctx.effect(() => ctx.tools.register(withSanitize(englishTool(cfg, ctx))), 'paper-polish: polish_english tool')
+  ctx.effect(() => ctx.tools.register(withSanitize(verifyTool(cfg, ctx))), 'paper-polish: polish_verify tool')
 
   if (cfg.guidance) {
     ctx.effect(() => ctx.systemPrompt.section(guidanceSection(cfg)), 'paper-polish: loop section')

@@ -2,6 +2,33 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.52.0 — 2027-01-01
+
+### 新功能（分支 `feat/verify-viz`）— 检测模块 + 润色结果二次验证 + 可视化报告
+
+新增工具 **`polish_verify`**（第 35 个工具）与三个库模块；纯本地确定性运行（零 token），不改写用户稿件，只把自己的报告写进 `.dsh-paper-polish/verify/`。
+
+- **`lib/verify.js`** — 二次验证引擎：
+  - `runDetectors(text, options)`：对一段文本跑 7 个可勾选的质量检测模块并统一归一成「0–100，越高越好」的分数与 `issues[]`：`scan`（表达与可读性）、`lint`（交付写作门）、`grammar`（语法搭配）、`stats`（统计体例）、`trace`（AI 痕迹）、`gpt`（GPT 句式指纹）、`humanize`（人味六维；当 trace/gpt 同轮已测时以 `precomputed` 复用、不重复扫描）。
+  - `verifyRevision(before, after, options)`：有原稿时同时跑**保真层**（`guardUnit` → 事实 violations + 公式字节隔离 + 假设句保护 + 锁定短语 + 禁用词 + 保留率/改动比）与**质量层前后对比**；给出综合分 `scoreBefore → scoreAfter`（模块均分）、`improvedModules` / `regressedModules`、`is required` 的模块对比表；问题按 `module|id|原文片段前 36 字` 在原稿结果中查重，标 `origin: introduced（润色新引入）| preexisting（原稿已有）| single（单稿）`，`introduced` 分 high/medium/low 计数。
+  - **裁决规则**：`fail` 只给硬失败（事实 violations + `formula_drift` / `assumption_touched` / `locked_phrase_lost` / `forbidden_used` / 守卫 `low_retention`）；`warn` 给实质风险软提示（`entity_added` / `claim_weakened` / `length_grew` / `term_drift` / `lang_shift`）与质量层回归（新增 lint FAIL、新引入 high 问题、综合分下滑超 `maxScoreDrop`（默认 8）或小幅下滑 >2）；`strict: true` 时把新增 lint FAIL / 新引入高严重度问题 / 显著质量下滑升级为 `fail`。**仅参考提示**（`length_shrank` 删套话缩短、`sentence_count`、`style_regressed` / `style_added` / `longer_sentence`）保留在 `advisories` 并标 `informational: 1`，**不拉低 verdict**——去套话越成功越是 PASS（实测良性去套话 78.4 → 93.9 判 pass；灌水加 AI 腔默认 warn、strict fail）。
+  - 其他：`metrics` 汇总关键前后值；`formulas` 多重集对比（不变/丢失/新增）；`paragraphs` 段落对齐概览（相似度、增删词块、前后预览）；`compareFormulaSpans`、`normaliseChecks`、`DEFAULT_VERIFY_CHECKS`、`VERIFY_MODULES` 导出；`allIssues` 以**非枚举属性**挂载（HTML 渲染拿全量、JSON 返回不含它、不占模型上下文）；全流程无时钟/随机数，同输入逐字节可复现。
+- **`lib/verify-view.js`** — 可视化渲染：
+  - `renderVerifyHtml(report, { before, after })`：单文件离线 HTML（内联 CSS + 内联 SVG + 少量原生 JS，零外链）：PASS/WARN/FAIL 徽章与综合分环形仪表盘、6 张核心指标卡、**7 模块 SVG 雷达图**（原稿灰虚线 vs 润色稿彩色多边形）+ 模块对比表 + 可展开细项指标、阻断/告警/参考提示、**可筛选问题清单**（全部/仅新引入/高/中/低 + 模块下拉 + 关键词搜索）、段落变化概览、**全文内联词级高亮 diff**（复用 `renderInlineHtml`，公式块单独隔离）、公式核对列表、并排全文折叠、判定规则说明、一键复制 Markdown。所有用户文本 HTML 转义，内嵌 JSON 把 `<` 转义为 `\u003c` 防止 `</script>` 突破，重复渲染字节一致。
+  - `renderVerifyMarkdown(report)`：同结构的 Markdown 报告（表格管道 `|` 转义）。
+- **`index.js` — `polish_verify` 工具**（`apply()` 中经 `ctx.effect` 注册）：参数 `before` / `beforeFile` 与 `after` / `afterFile` / `text` / `file` / `format` / `checks` / `strict` / `maxScoreDrop` / `minRetention` / `protectedPhrases` / `forbidden` / `write`（默认 true）/ `outDir` / `markdown` / `includeHtml`（默认 false）/ `limit` / `diffLimit` / `autoOriginal` / `action: verify|modules`。默认把 HTML 写到 `.dsh-paper-polish/verify/verify-<内容哈希10位>.html`（同内容幂等、不堆文件），返回精简 JSON + `reportPath`/`reportRel`；`file` 是 `*.polished.*` 且未给原稿时自动匹配同名原稿（找不到则回退单稿并在 notes 说明）；`outDir` 经 `insideWorkspace` 防越界；`write:false` 只算不写；`includeHtml:true` 才回传 HTML 全文。同源读取 `.polishrc.json`（阈值/词表/`detect.*`/`words.forbidden`）与 `guard-rules.json`（`protectedPhrases`/`forbiddenKeywords`/`minRetention`），并返回 `configReceipt`。
+- **修复存量 bug（由新测试撞出）**：`lib/rc.js` 的 `mergeRc()` 只读 `layers.rules.forbidden`，而 `loadRules()` 返回的是 `forbiddenKeywords` ——导致 **`guard-rules.json` 的禁用词从未进入合并结果与 `words.forbidden` 告警**（`rc.mjs` 此前只测了 `minRetention`）。现同时接受 `forbiddenKeywords` 与 `forbidden`，`.polishrc` 的 `words.forbidden` 与 `guard-rules.json` 的禁用词真正合并去重（并触发原有 `words.forbidden` 合并告警）；`test/verify.mjs` 加了 `mergeRc` 字段契约断言与工具级 `.polishrc`/`guard-rules.json` 贯通断言。
+
+### 测试与文档
+
+- 新增 `test/verify.mjs`（**85 条断言**）：模块选择；良性去套话 PASS / 数值增删 FAIL / 公式漂移 FAIL / 锁定短语与禁用词 FAIL；仅质量倒退非 strict WARN、strict FAIL；preexisting vs introduced 溯源；`maxScoreDrop`、`limit`/`omitted`、未知 checks；单稿模式与空输入；确定性；HTML 自包含无外链、SVG 雷达图、内联 diff、`</script>` 与 `<img onerror>` 注入被转义；Markdown 管道转义；挂载工具 modules 动作、写盘幂等与 md 伴生、`includeHtml`、`*.polished.*` 自动匹配原稿、`autoOriginal=false`、缺原稿/缺润色稿报错、`outDir` 越界拒绝、`.polishrc words.forbidden` 与 `guard-rules.json forbiddenKeywords` 贯通；每个分支过 `output.schema` 与 `output.render`。
+- `test/schema-contract.mjs` 增加 `polish_verify` 专项 11 组分支用例：**35 个工具、145 次真实 `execute` + `render`、40 条断言**（原 34 工具 / 134 次 / 39 条）。
+- `test/robustness.mjs` 的工具数断言改为动态（中文数字/英文单词按实际工具数计算），继续守住 locale 与已挂工具名册同步（现为 35 工具）。
+- `test/smoke.mjs` 清单与数量断言更新为 35 工具。
+- `locale/zh.json`、`locale/en.json` 补 `polish_verify` 说明并更新为「三十五个工具 / thirty-five tools」。
+- 全量 **40 套件 / 1978 条断言全绿**（39 套件 1892 断言 → 40 套件 1978 断言）。
+- README 新增「润色二次验证与可视化报告（v1.52.0）」章节（用法、两层检测、判定规则、报告内容）；工具表、开发验证数字同步；`package.json`、`安装说明.md` 同步到 1.52.0。
+
 ## 1.51.2 — 2027-01-01
 
 ### 清理与加固 — 旁支开发前的代码卫生体检
