@@ -2,6 +2,228 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.51.1 — 2027-01-01
+
+### 修复 — 两处工具输出 schema 与真实返回值不一致（线上真机调用暴露）
+
+给宿主注册的每个工具都会用 `output.schema` 校验 `execute` 的返回值；校验不过时**整个工具调用直接报错**，尽管库函数已正常算完。对 1.51.0 做线上验证时，`polish_english(action="assess")` 在普通段落（未识别到 IMRaD 章节）上触发了 `tool "polish_english" returned invalid output: "value.section" must be a string`。随后用自建校验器对全部 34 个工具跑了 **1,332 组**（多语言文本 × 格式 × action，含空输入/回退分支）真实 `execute` 结果校验，定位到全部两处不一致：
+
+- **`polish_english`**：`assessEnglish` 在识别不出章节时返回 `section: null`（空文本分支也是 `null`），而工具 schema 写的是 `section: { type: 'string' }`。
+  - 修复：库层 `assessEnglish` 保持原契约不变，只在 `polish_english` 工具出口归一化为 `section: out.section ?? ''`（未识别即空串）。
+  - 同步修正 `render`：`v.section || '未识别章节'`（原 `v.section ?? '未识别章节'` 遇到 `''` 会渲染成空白）。
+- **`polish_caption`**：`action='echo'` 返回 `captionRefEcho` 的完整结果（含字符串 `note`，`render` 也用到 `value.note`），但 schema 设了 `additionalProperties: false` 且漏声明 `note`。
+  - 修复：在 `polish_caption.output.schema.properties` 补上 `note: { type: 'string' }`。
+
+### 测试
+
+- 新增 `test/schema-contract.mjs`（**39 条断言**）：挂载全部工具，断言 34+ 工具均声明 `output.schema` 与 `output.render`；对全部 34 个工具用代表性输入（TeX 正文 / 无标题英文段落 / 中文 Markdown / 空文本 / 各工具的 action 分支）跑 **134 次真实 `execute` + `render`**，用内置 JSON Schema 子集校验器逐份比对 `output.schema`（含 `additionalProperties: false`、`required`、`enum`、`oneOf`、嵌套 items）并要求 `render` 不抛错且非空；另 3 条显式断言钉住 `polish_english` 未识别章节返回 `''` 且渲染含「未识别章节」、`polish_caption` echo 带字符串 `note`。测试不写工作区文件、不调云端模型（llm 全部 stub）。
+- 全量 **38 套件 / 1859 条断言全绿**（37 套件 1820 断言 → 38 套件 1859 断言）。
+
+## 1.51.0 — 2027-01-01
+
+### 优化 — 第四轮：数学符号、英文教练、评分点探针
+
+v1.50 之后再采样（2,482 个样本），热点落在 `collectSymbols`（6.2%）、`assessEnglish` 的句子内容扫描、`auditRubric` 每个评分块重复处理整篇 fallback 文本。三处改动均保持输出逐字节不变；对 242,751 字符 TeX 草稿用改前副本交替五轮取中位数：
+
+- **`lib/math.js` `collectSymbols`**：检查每个符号匹配时都调用 `lines.at(...)` 做二分查找并交给 `add()`，但 `add()` 只在首次登记时用这一行；同一字母在长稿重复上万次，绝大多数查找被丢弃。改为仅首次出现（`map.get(key) === undefined`）时解析行号并走 `add()`，重复出现按 `add()` 的同一规则累加 `count`、去重 `subscripts`。`inspectMath` 90.3 → 88.8 ms（中位数，−1.7%，此行查表在 prose fallback 上收益最明显）。
+- **`lib/english.js` `assessEnglish`**：
+  - 新增每调用一次的 `contentCache` / `contentOf()`：`content(s)` 每个句子做一次正则+Set 构造，而段落统一性（§5）与段落衔接（§8）会对同一句子各扫一次；现在同一句子只算一次。
+  - `opening()` 不再 `split().slice(0,2).map()` 分配中间数组，直接取前两个词的字母过滤结果，拼接与 `trim()` 结果等价。
+  - 时态检测 `[...probe.matchAll(PRESENT_VERBS)].length` 改为 `(probe.match(PRESENT_VERBS) ?? []).length`（只要个数，不需要 match 对象）。
+  - `assessEnglish` 39.7 → 30.4 ms（−23%）。
+- **`lib/rubric.js` `auditRubric`**：没有匹配到章节标题的评分块会把**整篇稿件**当 fallback 重新处理一遍——之前每个这样的块都重新 `toLowerCase()`、重新 `match(/\d+(?:\.\d+)?/g)`、重新 `firstEvidence()` 切句+小写；改为复用循环外已有的 `lower`、按需缓存 fallback 的 `evidenceSentences(source)`，并且只对 `needNumbers` 的块做数字匹配。`auditRubric` 37.8 → 25.6 ms（−32%）。
+- **全量 report**：同一草稿 415.6 → 402.0 ms（中位数，−3.3%；最小值 415.0 → 395.7 ms，−4.7%）。`lint` / `trace` / `gpt` / `scan` 本轮未改，五轮读数差异在机器噪声范围内。
+
+### 测试与文档
+
+- `test/perf-parity.mjs` 从 34 条扩到 **41** 条：`inspectMath` / `assessEnglish` / `auditRubric` 重复运行逐字节一致；`inspectMath` 重复符号保留首次出现行号与完整计数、后出现符号报自己的行；`assessEnglish` 的 stats 句/段计数；`auditRubric` 评分块非空且结果 JSON 无损。
+- 差分验证（临时脚本，已清理）：语料库全部样本 + 构造的长稿，对 `inspectMath` / `assessEnglish` / `auditRubric`（含 mcm / cumcm / generic 三档）共 **365** 份输出与改前逐字节一致；大稿七项输出指纹（含 rubric blocks/todos）一致。
+- 全量 **37 套件 / 1820 条断言全绿**（1813 → 1820，固定 seed 1683702560）。
+- README 测试清单与验证数字、package.json、安装说明同步到 1.51.0。
+
+## 1.50.0 — 2026-12-31
+
+### 优化 — 第三轮：文本切分 / 可读性电池 / scan 热点
+
+v1.49 之后再次 CPU 采样（1,642 个样本，较 v1.48 的 1,899 少约 14%），剩余热点集中在 `collectSymbols`、`pushParagraph`/`isBoundary`、`readability`/`syllables`/`syntaxComplexity`、`scan` 的逐句家族数组、`splitProseSentences` 的逐字符循环。本版继续做行为不变的优化；对 242,751 字符 TeX 草稿用改前副本交替三轮取中位数：
+
+- **分句只访问候选字符**（`lib/text.js`）：
+  - `pushParagraph` 原来对每个字符调用 `isBoundary`；只有 `。！？；…!?.` 可能成为边界，改为模块级全局正则 `BOUNDARY_CANDIDATE` 找候选位置，再对这些位置做完整判定（含 ASCII 句点的小数/缩写/编号排除）。
+  - `splitProseSentences` 同样从逐字符 while 改为 `PROSE_CANDIDATE`（`。！？；!?\n.…`）驱动；空白行判定由 `source.slice(i)` + `/^\n[ \t]*\n/` 改为 sticky 正则 `BLANK_LINE_AFTER_NL`（不再每遇换行切一份余文）。ASCII 标点串分类后把 `lastIndex` 移到串尾。
+  - 结果：`splitSentences` ×6 17.4 → 11.9 ms（−32%）；`splitProseSentences` ×6 28.5 → 14.9 ms（−48%）。
+- **可读性电池**（`lib/text.js`）：
+  - `syllables()`：纯 a–z 词跳过 `replace(/[^a-z]/g,'')`；元音组计数由 `match(/[aeiouy]{1,2}/g)` 数组改为一次码元循环（k 个连续元音 → ⌈k/2⌉ 组，与原正则逐词一致）。
+  - `readability()` / `flesch()`：`for (const m of body.matchAll(WORD))` 改为 `body.match(WORD)` 后直接遍历字符串（不需要下标）；字数统计 `w.replace(/[^A-Za-z]/g,'').length` 改为 charCode 计字母。
+  - `syntaxComplexity()`：`[...body.matchAll(SUBORDINATORS)]` → `body.match(SUBORDINATORS)` 只取个数；determiner 用 `exec` 循环，不再先建 `starts` 数组。
+- **scan**（`lib/scan.js`）：三种语言情形（latinHeavy / cjkHeavy / 混合）的 family 列表从每句新建 5–8 个元组改为循环外各建一次；输出顺序与内容不变。`scan` 242k 字符 236.2 → 197.1 ms（−17%）；`runReport` 全探针 712 → 667.4 ms（−6%）。
+- **trace / math 微调**：`traceScore` 的「评价无数据」检查把便宜的关键词正则放到 `extractNumbers` 前面（短路）；`repeatedGrams` 去掉不可能成立的守卫并用字符串拼接代替 `slice+join`；`cleanFormulaBody` 在无 `\` 的行内公式上直接返回，省两次全局替换。这几项收益在测量噪声内（±5%），保留是因为代码更直接。
+- **顺带记录**（未改，行为依赖已确认）：`inspectMath` 在没有任何公式 span 时会退回对整个源文本跑符号正则——英语散文会被报出 `a`/`s`/`e` 之类「未定义符号」。语料库 `math-symbol-overload-caught` 依赖无 `$` 文本上的符号检测，所以不是死代码，留待单独设计「无定界公式」的入口。
+
+### 测试与文档
+
+- `test/perf-parity.mjs` 从 26 条扩到 **34** 条：新增 `splitProseSentences` 的小数/缩写/软换行/空行分节/CJK 终止符/连续标点串与偏移回切，`syllables` 的启发式计数冻结断言。
+- 差分验证（临时脚本，已清理）：语料库全部样本 + 样例 + 4,000 条随机字符串共 12,522 份输出（`splitSentences` / `splitProseSentences` / `counts`；外加语料上的 `traceScore` 与 `inspectMath`）与改前逐字节一致；另 397 份 `readability` / `syntaxComplexity` / `flesch` / `scan` 输出一致。
+- 全量 **37 套件 / 1813 条断言全绿**（1805 → 1813，固定 seed 1683702560）。
+- README 测试清单与验证数字、package.json、安装说明同步到 1.50.0。
+
+## 1.49.0 — 2026-12-31
+
+### 优化 — 第二轮热点清理（匹配器预编译、定位缓存、脚本计数）
+
+v1.48 之后重新采样（6 次全量 `polish_report`，1,899 个样本），热点转移到 `lint.anchorOffset`、`traceScore` 的词法循环、`gptSignature` 的逐句豁免正则，以及 `splitSentences` 的收尾合并。本版继续做行为不变的优化。
+
+- **`lib/trace.js`**：`traceScore` 的逐句词法循环每句 × 每个词法模式都 `new RegExp(pattern, 'i')`；改为每次调用预编译一次（`lexicalMatchers`），句子循环只做 `.test()`。同一 242,751 字符草稿：`traceScore` 119.4 → 106.4 ms（−11%）。
+- **`lib/gpt.js`**：
+  - 带上下文豁免的 tell 每句都 `new RegExp(tell.exempt.source…)`；改为每次调用预编译一次 `exemptPatterns`（按 tell id 存 Map）。
+  - `detectLang()` 从两次全局 `match(...g)`（为每个字符分配数组项）改为 charCode 计数（CJK U+3400–U+9FFF、拉丁 A–Z/a–z，阈值不变）。
+  - `lineStarts()` 改为 `indexOf('\n')` 循环。`gptSignature` 同一草稿 141.8 → 122.1 ms（−14%）。
+- **`lib/lint.js`**：
+  - `anchorOffset()` 新增可选第三参 `cache`；`lintText` 每次调用建一个 memo，17 处定位都走它——同一条摘录常被多条规则（hedge / passive / wording…）重复锚定，每次未命中都要全稿 `indexOf`。`lintText` 同一草稿 237.8 → 142.9 ms（−40%）。
+  - `detectLang()` 同 gpt 改为 charCode 计数。
+- **`lib/text.js`**：`mergeTiny()` 去掉末尾的二次 `.map(item => ({...item, index}))`（在入队时直接给 1-based `index`）；tiny 判定从 `text.replace(/\s/g,'').length < 3`（每句一次正则+分配）改为 `nonWhitespaceLength(text, 3) < 3`（charCode 循环，空白码位集合与 ECMAScript `\s` 一致）。`splitSentences` 6 次全文 22.6 → 18.3 ms（−19%）。
+- **全量体检**：同一草稿 `runReport` 全探针 882.9 → 778.2 ms（−12%）；三轮交替测量取中位数。
+- **死代码清理**：删除 `index.js` 中 8 个未使用的 import（`classifyUnit` / `routesForUnit` / `TASK_STATES` / `saveVersions` / `getUnitStates` / `parseBib` / `detectSection` / `pickVocabulary`）与 `lib/vocab.js` 的 `EN_CONNECTIVES` / `ZH_CONNECTIVES`（全仓扫描无其他未使用 import）。
+
+### 测试与文档
+
+- `test/perf-parity.mjs` 从 20 条扩到 **26** 条：新增 lint/trace/gpt 同源重复运行逐字节一致（memo/预编译不携带跨调用状态）、中英混排的 gpt 与 lint 语言判定仍为 mixed、trace 的重复 n-gram/开头风险跨次稳定。
+- 对照验证：本轮改动的「前后副本」对同一 242,751 字符草稿输出指纹（lint findings 列表+stats、trace 分数/stats/signals、gpt 分数/stats/families、splitSentences 单元偏移）完全一致。
+- 全量 **37 套件 / 1805 条断言全绿**（1799 → 1805，固定 seed 1683702560）。
+- README 测试清单与验证数字、package.json、安装说明同步到 1.49.0。
+
+## 1.48.0 — 2026-12-31
+
+### 优化 — 热点路径去重复计算（行为不变的性能与代码整洁）
+
+v1.47 功能收口之后，对一次全量体检（268,783 字符 TeX 草稿、`polish_report` 全探针）做 CPU 采样，热点集中在文本层与术语匹配的重复工作：`lineIndex` 逐字符建索引、`counts()` 每个句子把字符串展开成码点数组、`splitSentences` 逐字符 `+=` 拼串、`mentions()` 每次 `new RegExp`、`assess()` 内部重跑 trace/gpt。本版逐个处理，全部以「同样输入同样输出」为前提。
+
+- **术语匹配器缓存**（`lib/glossary.js`）：`mentions()` 的拉丁词整词正则只取决于形式字符串，改为模块级有界缓存（4096 条，满则清空）；`mentions` 导出供测试。对照实测（200 条术语 × 529 段）：`glossaryBlock` ×529 从 426 ms 降到 191 ms（−55%）；`auditText` ×100 从 74 ms 降到 36 ms（−51%）。`polish_glossary audit / conflicts`、pipeline 逐段注入与面板术语违反计数共用这条路径。
+- **体检探针复用测量**（`lib/humanize.js` + `lib/report.js` + `index.js`）：`assess()` 新增可选 `options.precomputed.{trace,gpt}`；`runReport` 把本轮已经跑过的 trace / gpt 结果交给 humanize 探针——仅当阈值、buzzwords、detect 开关这些影响结果的条件一致，且该探针在本次 `checks` 里时才复用，否则照旧各自重算。`collectRoundAudit`（`polish_audit` 与面板看板）也把自己刚测的 trace 交给 `assess`。同一份 268,783 字符草稿：`polish_report` 全探针从 605.6 ms 降到 438.7 ms（−28%）；单独调用 `polish_humanize` / `polish_trace` / `polish_gpt` 的行为与输出不变。
+- **行索引不再逐字符扫描**（`lib/lines.js`）：换行位置用原生 `indexOf('\n')` 循环收集；并按不可变源串做有界缓存（最多 4 个、只缓存 ≤1,000,000 字符的文本），同一份稿件被多个探针连续索引时只建一次。20 次索引 257k 字符从 14.6 ms 降到近 0（命中缓存）。
+- **文本层**（`lib/text.js`）：
+  - `counts()` 的 CJK 计数从 `[...str].filter(ch => regex.test(ch)).length` 改为 UTF-16 码元范围循环（CJK 表意字都在 BMP），不再为每个句子分配码点数组；20,000 次调用 85.1 → 20.8 ms（−76%）。
+  - `splitSentences()` 的分句循环从逐字符 `buffer += body[i]` 改为在边界处 `slice`；6 次全文切分 39.7 → 27.5 ms（−31%）。输出偏移经 3,103 条差分输入验证与原实现逐字节一致。
+- **代码整洁**（`index.js` / `lib/rc.js`）：14 个工具 output schema 里重复的 `configPath / configWarnings / ignoredKeys` 三字段抽成 `RC_RECEIPT_PROPS` 一个共享常量（schema 内容不变）；`normalizeRc` 里回环的 slotKey 三元式与 `void note` 一并清理（`acronyms.allow/deny` 的嵌套读取保持原语义）。
+
+### 测试与文档
+
+- 新增 `test/perf-parity.mjs`：**20** 条断言（`assess` 带/不带 precomputed 的完整输出逐字段一致、只给一项时一致、空对象/null 回落；report 的 humanize 探针与独立 assess 同分同判；trace/humanize 阈值不一致时不复用；只跑 `checks:['humanize']` 时不会拿别处的 trace 抄近路；lineIndex 缓存重复调用一致、不同字符串不串、空输入；counts / splitSentences 的计数、文本、偏移与 tiny-fragment 折叠不变）。
+- 差分验证（一次性脚本，未入库）：对语料库全部样本 + 样例 + 3,000 条随机字符串比较优化前后的 `splitSentences` / `counts` / `lineIndex`，3,103 条输入零差异。
+- 全量 **37 套件 / 1799 条断言全绿**（1779 → 1799，固定 seed 1683702560）。
+- README 测试清单与验证数字、package.json、安装说明同步到 1.48.0。
+
+## 1.47.0 — 2026-12-31
+
+### 新增 — `.polishrc` 的 `sections`、`glossary`、`language` 从「被接受」变成「真生效」
+
+v1.45/1.46 把 `limits`、`words`、`detect` 全部接通后，`.polishrc` 还剩三个字段只被解析、没有任何消费者：`sections`、`glossary`、`language`。这一版把它们接通。
+
+- **`sections.require` / `sections.tolerateEmpty` → `polish_template`**（`lib/template.js`）：
+  - `require: { slotKey: true|false }`：命中模板槽位时把该槽位提升为必填或降级为可选（例如 journal 的 `limitations` 默认可选，`true` 后缺失报 high `section_missing`；cumcm 的 `appendix` 默认必填，`false` 后可缺）；未知名称且为 `true` 时追加一个新的必填槽位，按字面匹配标题（正则元字符已转义，`A+B` 不会匹配 `AAB`）。项目追加的槽位参与存在性与空节检查，但不参与顺序比较（`.polishrc` 无从知道期刊把自定义章节放在哪里），避免误报 `section_out_of_order`。
+  - `tolerateEmpty: { slotKey: true }`（或字符串数组）：该槽位即使低于 `minSectionWords` 也不报 `empty_section`；按槽位 key 或显示标题匹配、大小写不敏感。
+  - **journal 模板新增可选槽位 `acknowledgements`**（匹配「致谢 / acknowledg」）：README 里 `tolerateEmpty: { acknowledgements: true }` 这个示例此前没有任何槽位可匹配，现在真正有意义。其余槽位数量与默认必填性不变（journal 的 `stats.expected` 10 → 11）。
+  - 调用参数：`polish_template` 新增 `requireSections`（对象，按键合并覆盖 rc）与 `tolerateEmpty`（字符串数组，整体覆盖 rc 的容忍表）；`minSectionWords` 的优先级不变。
+  - `templateOptionsFrom(eff)` 同步带上 `require` / `tolerateEmpty`，因此 `polish_report` 的 template 探针、`polish_preflight` 的 template 门、`polish_audit` 与面板看板、`polish_pipeline(write=true)` 的交付门全部和 `polish_template` 一样读项目章节要求。
+- **`glossary` → 项目术语只读覆盖层**（`lib/glossary.js` 新增 `withProjectEntries`）：`.polishrc` 的 `glossary` 数组（条目形状与 `polish_glossary action=add` 相同：`zh/en/form/variants/note`）叠加到已存术语表与分支视图之上。
+  - 已存条目优先：同 id / 同 zh / 同 en（忽略大小写）/ 同 form 的项目条目不会覆盖表里的写法，写作者仍可用 `polish_glossary(action=add)` 改写；`polish_glossary(action=remove)` 删不掉只存在于 `.polishrc` 的术语（报告 missing，不修改配置）。
+  - `add` / `remove` / `branch-*` 只读写已存表，项目条目永不落盘进 `.dsh-paper-polish/glossary.json`；`show / extract / conflicts / audit / audit-abbrev` 读的是叠加后的有效表。
+  - 生效面：`polish_glossary` 的只读动作、`polish_rewrite` 的术语硬约束、`polish_translate` 的注入与译后审计、`polish_pipeline`（`projectGlossary` 透传，项目术语之间的冲突会在花 token 之前返回 `blocked-conflict`）、`polish_queue` 入队时把当刻的项目术语快照进任务 `opts`（重试沿用同一快照）、`polish_audit` 与面板看板的术语计数/冲突/违反数。
+  - `polish_glossary` 现在也返回 `configPath` / `configWarnings` / `ignoredKeys` 回执（含错误分支；output schema 已声明）。
+- **`language: "zh" | "en"` → 默认输出语言**：`polish_rewrite`、`polish_pipeline`、`polish_queue enqueue` 在调用方省略 `target` 时取项目语言；`polish_caption(action=draft)` 省略 `lang` 时取项目语言。显式调用参数一律优先（`target: 'auto'` / `lang: 'en'` 仍按调用方说了算）。`polish_rewrite` 的返回体现在在无可用路由时也带上生效的 `target`（output schema 早已声明该字段）。
+- **`.polishrc` 解析更稳**（`lib/rc.js`）：`sections` 不是对象、`require` / `tolerateEmpty` 不是对象、值为非布尔时给出 `configWarnings` 并忽略该项，而不是静默变成 `false` 或在字符串上按字符遍历。
+
+### 测试与文档
+
+- 新增 `test/rc-sections-glossary.mjs`：**53** 条断言。库层覆盖 require 的四种形态（promote / demote / 未知名称追加 / 字面转义）、tolerateEmpty 的对象与数组形式、共享模板不被改写、withProjectEntries 的追加/去重/不变性/冲突/auditText；工具层用真实 `.polishrc.json` 驱动 `polish_template`（rc 生效 + 调用参数覆盖）、`polish_glossary`（show / audit / conflicts / add / remove / 不落盘）、`polish_rewrite`（术语注入计数 + `target` 默认）、`polish_pipeline`（项目术语冲突直接 blocked-conflict）、`polish_report` / `polish_preflight` / `polish_audit` 同源、`polish_caption` 默认语言与显式覆盖、非法 section 开关 warning。
+- 全量 **36 套件 / 1779 条断言全绿**（1726 → 1779，固定 seed 1683702560）。
+- README 的 `.polishrc` 章节、测试清单与验证数字、package.json、安装说明同步到 1.47.0。
+
+## 1.46.0 — 2026-12-31
+
+### 新增 — `.polishrc.json` 的 `limits` 与 `words` 收口到剩余全部探针
+
+v1.45 的 CHANGELOG 留了一条尾巴：caption / rubric / template / bib 的阈值与 `polish_scan` 对 `words.*` 的消费尚未接入。这一版把它们全部接上，并让 report / preflight / audit / pipeline 交付门与单工具同源。
+
+- **`polish_lint` 的 `limits.shortSectionWords`**（`lib/lint.js`）：TeXtidote `sh:seclen` 的「章节正文过短」阈值不再写死 100；`lintText` 接受 `shortSectionWords`（默认 100，非法值回退），findings 文案直接写出生效阈值。单次调用参数 `shortSectionWords` > `.polishrc` > 100；`lintOptionsFrom` 统一解析，`polish_report` 的 lint 探针、`polish_preflight` 的写作门、`polish_pipeline` 的成稿交付门同步生效。该规则只在 `format=tex` 下运行（TeXtidote 结构组，仍受 `detect.texTidote` / `detect.shortSections` 控制）。
+- **`polish_template` 的 `limits.minSectionWords`**（`lib/template.js`）：`empty_section` 阈值（默认 20，按 `sectionWords` 的非空白字符数）可配置；单次参数 `minSectionWords` 优先；issue 的 detail 写出生效阈值。**同时修复一处真实缺陷**：`matched` 槽位从未带上 `words` 字段，`hit.words < 20` 实际是 `undefined < 20`（恒 false），`empty_section` 规则自上线起从未触发。现在 `words` 随匹配槽位一起保存，空节/短节会如实报 `high`（0 字）/`low`。这会让原本「全绿」的短章节稿件多出低危 `empty_section`，属于把死规则修活，不是阈值收紧。
+- **`polish_rubric` 的 `limits.minWordsAbstract`**（`lib/rubric.js`）：覆盖所选 profile 的摘要字数下限（cumcm 150 / mcm 180 / generic 120）；单次参数 `minWordsAbstract` 优先。只作用于 `abstract` 块，其余评分块（假设条数、参考文献条数、公式数等）保持 profile 内置值；`checks` 文案写出生效下限，分数随摘要是否达标变化。
+- **`polish_caption` 的 `limits.maxWords` 与 `limits.minOverlap`**（`lib/caption.js` + 工具层）：
+  - `maxWords` 成为 `action=lint` 与 `action=draft` 的默认上限（图/表统一用项目值，取代 80/60 的 house cap）；单次参数 `maxWords` 优先。`captionPrompt()` 接受 `maxWords`，提示词里的 `Length cap` 与自检 `stats.maxWords` 用同一个数，不再出现「提示词说 100、lint 按 80 判」。
+  - `minOverlap` 成为 `action=echo` 的默认题注↔正文术语重合阈值（默认 0.12）；`limits.minOverlap > 1` 按 1 处理并给出 warning（与 `passiveLimit` 同规）；`>1` 之外的非法值（非数字/负数）仍按「必须是有限正数」忽略并 warning。
+- **`polish_bib` 的四个阈值**：`action=context` 读 `limits.minSentenceTopics`（默认 5，下限 3）；`action=density` 读 `limits.pileUp`（默认 6，下限 2）与 `limits.minWords`（默认 120，下限 20）；`action=claims` 读 `limits.window`（默认 1 句）。单次调用参数逐项优先，未配置时传 `undefined` 给库层，库层默认行为不变。`limits.window` 现在允许 `0`（含义是「引用必须与主张同句」，工具参数一直支持），是 `LIMIT_KEYS` 里唯一接受 0 的阈值；`NaN`/负数/其他键的 0 仍按非法忽略。
+- **`polish_scan` 消费 `words.cliches` 与 `words.buzzwords`**（`lib/scan.js`）：两个槽位共同喂 `cliche_en` / `cliche_zh` 两个族。
+  - `extend`（或直接传数组）：按**字面词**追加，ASCII 首尾自动加 `\b`（`AI` 不会命中 `rain`），正则元字符转义（`zeta.plus` 不匹配 `zetaXplus`）；含 CJK 的词进中文表，其余进英文表；命中的 issue `note` 标注「项目词表（.polishrc）」。
+  - `replace`（非空数组）：用项目词表**替换**内置 `EN_CLICHE` / `ZH_CLICHE`（`delve`、`seamlessly`、`综上所述` 等不再命中）；`extend` 与 `replace` 同槽时按 replace 为准。两槽位都给 `replace` 时 `cliches.replace` 优先，另一槽位的 `replace` 不生效；非替换槽位的 `extend` 仍会追加。
+  - 边界：只接管 `cliche_en` / `cliche_zh`。`nominalization_*`、`colloquial_*`、`hedge_*`、`vague_*` 与格式/变体/数字规则保持内置；`words.strongClaims` / `hedges` 在 scan 中没有对应规则族，不参与。
+- **同源测量**：
+  - `lib/report.js runReport` 新增 `templateOpts` / `captionOpts` / `rubricOpts` 三个 per-probe 覆盖入口；`polish_report` 把 rc 的 `minSectionWords`、`minOverlap`、`minWordsAbstract` 与 `scanWordsFrom(eff)` 透传，`template` / `caption` / `rubric` / `scan` / `lint` 探针与单工具在同一稿件上给出同样的发现数。
+  - `lib/preflight.js runPreflight` 新增 `templateOpts` / `rubricOpts`；`polish_preflight` 的 template / rubric 门与单工具同源（lint 门沿用 v1.45 的 `lintOptionsFrom`，现在也带 `shortSectionWords`）。
+  - `collectRoundAudit`（`polish_audit` 与面板审计看板）的 template / rubric 扫描同样读 rc；`polish_pipeline(write=true)` 的成稿交付门（lint + preflight）也读 rc。
+  - **回执**：`polish_caption`、`polish_template`、`polish_rubric`、`polish_bib` 现在与其它检测工具一样，找到 `.polishrc` 时返回 `configPath` / `configWarnings` / `ignoredKeys`（含错误分支；output schema 已声明）；无配置时不返回这些字段。
+- **工具参数**：`polish_lint` 新增 `shortSectionWords`；`polish_template` 新增 `minSectionWords`；`polish_rubric` 新增 `minWordsAbstract`；`polish_bib` 的 `minSentenceTopics` / `pileUp` / `minWords` / `window` 参数说明补上 rc 来源；`polish_caption` 的 `maxWords` / `minOverlap` 说明同步。
+
+### 未改动 / 边界
+
+- 未配置 `.polishrc` 时，除 `empty_section` 死规则被修活（短节现在会报出）外，所有检测器默认行为与输出不变。
+- `polish_caption` 的 `maxWords` 是图/表统一上限，不按 kind 分别配置；`polish_report` 的 caption 探针只跑 echo，因此只消费 `minOverlap`，不消费 `maxWords`。
+- `polish_scan` 的项目词表不改变中英句子的分流逻辑（`latinHeavy` 只看英文表、`cjkHeavy` 只看中文表），因此英文项目词出现在纯中文长句里时与内置英文词表一样不检；需要跨语言命中请把该词也写进中文写法或使用中文词条。
+- `words.buzzwords` 在 scan 里与 `cliches` 共用同一张表；trace 的 `LEXICAL` 与 scan 的 `EN_CLICHE` 仍是两张不同的内置表，这是既有设计，本次未合并。
+
+### 测试与文档
+
+- 新增 `test/rc-tools.mjs`：**69 条断言**。库层覆盖 `shortSectionWords`、`captionPrompt` 的 maxWords、`checkTemplate` 的 minSectionWords（含 `empty_section` 真正触发）、`auditRubric` 的 minWordsAbstract、`scan` 的 extend/replace/字面匹配/词边界/CJK 分流/双 replace 优先级/JSON 无损；工具层用真实 `.polishrc.json` 驱动 `polish_lint` / `polish_template` / `polish_rubric` / `polish_caption`（lint + draft prompt + echo）/ `polish_bib`（context / density / claims）/ `polish_scan`，逐项验证「rc 生效 → 单次参数覆盖 → 回执」；最后核对 `polish_report` 的 lint/template/rubric/caption/scan 探针、`polish_preflight` 的 lint/template/rubric 门、`polish_audit` 的 rubric 分数与 lint verdict 与单工具一致，以及 `minOverlap > 1` 的 clamp + warning。
+- 全量 **35 套件 / 1726 条断言全绿**（固定 seed 1683702560）。
+- README 的 `.polishrc` 章节、测试清单与验证数字、package.json、安装说明同步到 1.46.0。
+
+## 1.45.0 — 2026-12-30
+
+### 新增 — `.polishrc.json` 的词汇槽位与规则开关真正接通
+
+- **项目词表（`words.*`）不再只是被规范化后搁置**：
+  - `words.buzzwords` 接入 `polish_trace` 与 `polish_humanize` 的内嵌 trace：`extend` 追加项目词（字面匹配、权重 2、ASCII 词边界），`replace` 用项目词表替换内置模型腔词法表（`lib/trace.js` 新增 `traceLexical()`）。
+  - `words.cliches` 接入 `polish_humanize` 的套话词典：`extend` 追加检测并计入人味扣分与 `features.cliches.top`；`replace` 替换内置 cliche/nominalization 词典，同时让 `deai` 停用内置词典的替换式改写（`FILLERS` 与 GPT 结构修复不变），避免"配置说不要内置词典、deai 却仍在按内置词典改词"。
+  - `words.hedges` 接入 `polish_lint`：强断词左右 ±24 字符窗口内出现项目限定词即视为已限定，不计入 `hedge_no_data`；未配置时行为不变。
+  - `words.acronyms.allow / deny` 接入 `polish_english`：`allow` 追加到内置豁免表（`replace` 只用项目白名单），`deny` 强制首次展开并优先于白名单与内置豁免。
+- **`detect.*` 开关真正关闭规则族**：
+  - `gptMarketing` / `gptAcademic` / `gptChat`：`gptSignature()` 过滤对应 tell 家族并归零其命中数、分数、`smoking` 与 `academic.cluster`；`polish_gpt`（detect/prescribe）、`polish_lint` 的 GPT 句式门、`polish_humanize` 的内嵌 GPT 分、`polish_report` 的 gpt 探针全部透传。中文 `zh` 族与段落级模板探针独立于这三个开关。
+  - `texTidote` 关闭 `polish_lint` 的整组 TeXtidote 结构检查；`absPaths` / `hardPaging` / `shortSections` / `loneSubsection` 可单独关闭对应结构规则；`fullwidth` / `uncomparables` / `redundantAcronyms` / `passiveDensity` 各自关闭对应 lint 规则，并且被关闭的规则不计入 `stats.styleIssues`（`passiveRatio` 等原始测量值仍如实报告）。
+  - `sentenceRhythm` / `nominalisation` 关闭 `polish_english` 的 `length_uniform` 与 `nominalisation` hotspot，但保留 `nominalisationPer100` 等测量值。
+- **工具层与测量面同步**：新增 `rcWordList` / `rcDetect` / `rcDetectorOptions` 统一从 `merged.effective` 生成各库选项；`polish_report` 新增 `gpt` / `english` 探针覆盖参数；`runPreflight` 接受 `lint` / `trace` 选项；`polish_gpt` 与 `polish_english` 接入项目配置并返回 `configPath` / `configWarnings` / `ignoredKeys` 回执；`polish_preflight` 返回同样回执；`collectRoundAudit`（`polish_audit` 与面板审计看板）也读取 `.polishrc`，与单工具、report 使用同一套规则与词表。
+- `lib/rc.js` 的 `VOCAB_SLOTS` 描述更新为实际语义（hedges / cliches / buzzwords / acronyms）。
+
+### 未改动 / 边界
+
+- 未配置 `.polishrc` 时所有检测器的默认行为保持不变（既有 33 套件 1600 断言全部通过）。
+- `.polishrc` 未指定 `words.hedges` 时 `hedge_no_data` 仍只看数字，不启用内置限定词豁免；指定后才按项目词表豁免。
+- `gpt` 三个开关只作用于英文句级 tell 家族；中文 `zh` 族、段落级模板探针不受它们控制。
+- caption / rubric / template / bib 等工具自身的阈值与 `polish_scan` 对 `words.*` 的消费仍未接入，留待后续。
+
+### 测试与文档
+
+- 新增 `test/rc-vocab-detect.mjs`：57 条断言，库层 + 真实挂载工具层双覆盖，含 report / preflight 与单工具的一致性断言。
+- 全量 **34 套件 / 1657 条断言全绿**（固定 seed 1683702560）。
+- README 的 `.polishrc` 接入清单、测试清单与验证数字，package.json 与安装说明同步到 1.45.0。
+
+## 1.44.0 — 2026-12-30
+
+### 优化与修复
+
+- **`.polishrc.json` 的阈值真正贯通到更多本地探针**（`index.js`）：
+  - `polish_scan` 读取项目配置的 `preset`、`limits.maxSentenceWords` / `maxSentenceChars`；优先级为 内置默认 < preset < `.polishrc` < 单次调用参数，传入 `preset` / `maxSentenceWords` / `maxSentenceChars` 等显式参数仍立即覆盖项目配置。
+  - `polish_trace` 与 `polish_humanize` 读取 `limits.threshold`（默认 6）。`humanize` 的 `assess` / `prescribe` / `deai` / `rewrite` 全部使用同一阈值，`deai` 的前后评估不再偷偷退回 6。
+  - `polish_lint` 新增 `limits.gptLimit` 接入；`hedgingLimit` / `passiveLimit` / `words.strongClaims` 改由共享的 `lintOptionsFrom()` 解析，不再散落在调用点。
+  - 找到项目配置时，`polish_scan` / `polish_trace` / `polish_humanize` / `polish_lint` / `polish_report` / `polish_discourse` 统一返回 `configPath` / `configWarnings` / `ignoredKeys` 回执，回答「这个阈值从哪里来」。
+- **`polish_report` 与单工具同源测量**（`index.js` + `lib/report.js`）：`runReport()` 新增 `lint` / `trace` / `humanize` / `scan` 四个 per-probe 覆盖入口；总汇报工具把同一份 rc 解析结果透传给这四个探针，`scan` 沿用 preset/host 的句长默认。避免 `polish_report(src)` 与 `polish_lint(src)` / `polish_scan(src)` / `polish_trace(src)` 在同一稿件上采用两套阈值。
+- **修复 `polish_report` 的 scan 探针恒为 0 条发现**（`lib/report.js`）：`polish_scan` 的问题对象把解释放在 `note` 字段（`message` 为空），`findingFrom()` 此前只读 `message/detail/label/text/title`，于是每条 scan 问题都被空消息过滤丢弃——表现为「综合诊断分数 62 但 findings=0」。现在 `note` 参与消息回退，报告能列出 `long_sentence` 等真实问题。
+- **`humanize deai` 的内部评估接受阈值**（`lib/humanize.js`）：`deai()` 透传 `options.threshold` 给前后两次 `assess()`，与工具层 `assess/prescribe` 行为一致。
+- 无 `.polishrc` 的工作区行为不变，不返回空的配置回执字段（`configPath` 等省略，保持 JSON 无损与 `additionalProperties:false` schema 通过）。
+
+### 测试与文档
+
+- 新增 `test/rc-wiring.mjs`：挂载真实插件，对 `.polishrc` 的句长阈值（英文/中文）、trace/humanize 阈值、lint 的 hedgingLimit、单次调用覆盖、receipt 回执、report 与单工具的 lint/trace 发现数一致性逐条断言，共 **23 条**。
+- 全量测试 **33 套件 / 1600 条断言全绿**（1577 → 1600，固定 seed 1683702560）。
+- README 的 `.polishrc` 深度接入清单、测试清单与验证数字同步到 1.44.0；package.json 与安装说明同步。
+
 ## 1.43.2 — 2026-12-30
 
 ### 修复

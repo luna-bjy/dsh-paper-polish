@@ -22,7 +22,7 @@ import { guidanceSection, polishSkill } from './lib/guidance.js'
 import { MODES } from './lib/prompts.js'
 import { cloudRewrite, cloudReview, cloudStatus } from './lib/revise.js'
 import { withPreset, PRESET_IDS } from './lib/presets.js'
-import { loadGlossary, saveGlossary, mergeEntries, removeEntries, learnTerms, extractTerms, findConflicts, auditText, auditAbbreviations, glossaryBlock } from './lib/glossary.js'
+import { loadGlossary, saveGlossary, mergeEntries, removeEntries, learnTerms, extractTerms, findConflicts, auditText, auditAbbreviations, glossaryBlock, withProjectEntries } from './lib/glossary.js'
 import { detectFormat, splitUnits, compareSpans, maskInline, restore, applyUnits, renderReport, polishedPath } from './lib/apply.js'
 import { applyPatches as applyStructuredPatches, invertPatches } from './lib/patch.js'
 import { applyGroups, groupPatches, planAdoption } from './lib/groups.js'
@@ -32,7 +32,7 @@ import { inspectMath, inspectMathProse, MATH_FINDING_KINDS } from './lib/math.js
 import { wordDiff, renderUnified, renderInlineHtml, renderSideBySideHtml, diffSummary } from './lib/diff.js'
 import { extractFormulas } from './lib/formula.js'
 import { guardUnit, hardReasons, DEFAULT_MIN_RETENTION } from './lib/guard.js'
-import { classifyUnit, routesForUnit, routingTable, UNIT_KINDS, UNIT_LABELS } from './lib/router.js'
+import { routingTable, UNIT_KINDS, UNIT_LABELS } from './lib/router.js'
 import { insideWorkspace, readText, writeText } from './lib/store.js'
 import { extractDocxText, isDocxName } from './lib/docx.js'
 import { readdir, readFile } from 'node:fs/promises'
@@ -47,13 +47,13 @@ import { collectAudit, renderAudit } from './lib/audit.js'
 import { statsNow as cacheStats, top as cacheTop, clear as cacheClear, prune as cachePrune, configure as cacheConfigure } from './lib/cache.js'
 import { loadRules, saveRules, mergeRules, addRules, dropRules, setThresholds, RULES_RELATIVE } from './lib/guard-rules.js'
 import { checkTemplate, TEMPLATE_IDS, TEMPLATES } from './lib/template.js'
-import { inspectQueue, enqueue, cancelTask, clearQueue, TASK_STATES } from './lib/queue.js'
+import { inspectQueue, enqueue, cancelTask, clearQueue } from './lib/queue.js'
 import {
   materialise, branchRows, createBranch, deleteBranch, syncBranch, pushBranch, writeBranchEntries,
 } from './lib/glossary.js'
 import {
-  loadVersions, saveVersions, snapshotFile, listSnapshots, restoreSnapshot,
-  setUnitStates, getUnitStates, reviewSummary, UNIT_STATES, STATE_LABELS, VERSIONS_RELATIVE,
+  loadVersions, snapshotFile, listSnapshots, restoreSnapshot,
+  setUnitStates, reviewSummary, UNIT_STATES, STATE_LABELS, VERSIONS_RELATIVE,
 } from './lib/versions.js'
 import { withSanitize } from './lib/sanitize.js'
 import { recent, record, reset, totals, routingLog, fallbackLog, termLog, guardStats, noteTerm, setWorkspace, lastWorkspace, setSource, lastSource } from './lib/state.js'
@@ -61,18 +61,18 @@ import { forgetCatalog, spendNow, selectRoutes, callModel, parseJsonObject } fro
 import { extractNumbers } from './lib/text.js'
 import { lintText } from './lib/lint.js'
 import { captionPrompt, lintCaption, buildCaptionMessages, captionRefEcho, CAPTION_MAX_WORDS } from './lib/caption.js'
-import { checkBib, parseBib } from './lib/bib.js'
+import { checkBib } from './lib/bib.js'
 import { matchCiteContext, citeDensity, bibFreshness, claimCoverage, crossCheckIds, verifyMetadata } from './lib/bibcontext.js'
 import { checkGrammar } from './lib/grammar.js'
 import { checkStats } from './lib/stats.js'
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from './lib/preflight.js'
-import { assessEnglish, sectionPlan, detectSection, inspectAbstract, sectionVoice, SECTION_MOVES } from './lib/english.js'
+import { assessEnglish, sectionPlan, inspectAbstract, sectionVoice, SECTION_MOVES } from './lib/english.js'
 import { inspectCitations, inferReferenceTypes } from './lib/citation.js'
 import { runReport, renderReport as renderSummaryReport } from './lib/report.js'
 import { scanDiscourse, discourseBlock } from './lib/discourse.js'
 import { checkFigureNumbers, figmatchTodos } from './lib/figmatch.js'
 import { loadProfile, refreshBaseline, recordDecision, deriveHabits, resetProfile, voicePromptBlock } from './lib/voice-store.js'
-import { findRc, parseRc, normalizeRc, mergeRc, vocabulary as pickVocabulary, limit as pickLimit } from './lib/rc.js'
+import { findRc, parseRc, normalizeRc, mergeRc, limit as pickLimit } from './lib/rc.js'
 
 /** Stable Loader identity. */
 export const name = 'dsh-paper-polish'
@@ -175,6 +175,17 @@ export function resolveConfig(config) {
 
 const SEV_MARK = { high: '‼', medium: '⚠', low: '·' }
 
+/**
+ * Output-schema fields for the `.polishrc` receipt every config-aware tool may return
+ * (see {@link configReceipt}). Kept in one place so a receipt field cannot be added to
+ * one tool schema and forgotten in the others.
+ */
+const RC_RECEIPT_PROPS = Object.freeze({
+  configPath: { type: 'string' },
+  configWarnings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+  ignoredKeys: { type: 'array', items: { type: 'string' } },
+})
+
 /** Text content block helper. */
 function text(lines) {
   return [{ type: 'text', text: lines.filter(Boolean).join('\n') }]
@@ -209,6 +220,7 @@ function scanTool(config, ctx) {
           issues: { type: 'array', items: { type: 'object', additionalProperties: true } },
           omitted: { type: 'integer' },
           note: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => text([
@@ -221,7 +233,13 @@ function scanTool(config, ctx) {
       ]),
     },
     async execute(args, exec) {
-      const eff = withPreset(config, args?.preset)
+      // Project config sits between the venue preset and the explicit call
+      // arguments: `.polishrc.json` may choose a preset, override its thresholds,
+      // and an argument on this call still wins over both.
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
+      const rcPreset = typeof rcEff.preset === 'string' && rcEff.preset !== '' ? rcEff.preset : undefined
+      const eff = withPreset(config, args?.preset ?? rcPreset)
       const loaded = await loadSource(ctx, args, exec, 'SCAN')
       if (loaded.error !== undefined) {
         const blank = scan('', {})
@@ -231,11 +249,12 @@ function scanTool(config, ctx) {
       const strip = markable && args?.stripLatex !== false
       const body = strip ? stripMarkup(loaded.raw) : loaded.raw
       const out = scan(body, {
-        maxWords: args?.maxSentenceWords ?? eff.maxSentenceWords,
-        maxChars: args?.maxSentenceChars ?? eff.maxSentenceChars,
-        issueLimit: args?.issueLimit,
+        maxWords: args?.maxSentenceWords ?? pickLimit(rcEff, 'maxSentenceWords', eff.maxSentenceWords),
+        maxChars: args?.maxSentenceChars ?? pickLimit(rcEff, 'maxSentenceChars', eff.maxSentenceChars),
+        issueLimit: args?.issueLimit ?? eff.issueLimit,
+        ...scanWordsFrom(rcEff),
       })
-      return { ...out, source: loaded.source, format: loaded.format, stripped: strip }
+      return { ...out, source: loaded.source, format: loaded.format, stripped: strip, ...configReceipt(rc) }
     },
   }
 }
@@ -591,8 +610,13 @@ function rewriteTool(config, llm, ctx) {
       const floor = Number(args?.minRetention)
       if (Number.isFinite(floor) && floor > 0 && floor <= 1) eff = { ...eff, guard: { ...eff.guard, minRetention: floor } }
       if (where.cwd !== undefined) {
-        const { doc } = await loadGlossary(where.cwd)
-        const block = glossaryBlock(materialise(doc, String(args?.branch ?? 'main')), String(input.text ?? ''))
+        const rc = await projectConfig(ctx, exec)
+        const rcEff = rc.merged?.effective ?? {}
+        if (input.target === undefined && (rcEff.language === 'zh' || rcEff.language === 'en')) {
+          input.target = rcEff.language
+        }
+        const { doc: stored } = await loadGlossary(where.cwd)
+        const block = glossaryBlock(withRcGlossary(materialise(stored, String(args?.branch ?? 'main')), rcEff), String(input.text ?? ''))
         if (block.block.length > 0) {
           glossaryHits = block.keepTerms.length
           input.keepTerms = [...new Set([...(input.keepTerms ?? []), ...block.keepTerms])]
@@ -622,6 +646,9 @@ function rewriteTool(config, llm, ctx) {
       }
       const out = await cloudRewrite(llm, input, eff, exec?.signal)
       out.glossary = glossaryHits
+      // The effective output language is part of the contract; report it even when
+      // the cloud lane was unavailable before any block could be planned.
+      if (out.target === undefined) out.target = ['en', 'zh', 'auto'].includes(input.target) ? input.target : 'auto'
       record('rewrite', {
         voiceInjected: injected,
         status: out.status,
@@ -817,6 +844,7 @@ function glossaryTool(config, ctx) {
           source: { type: 'string' },
           saved: { type: 'boolean' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => {
@@ -883,8 +911,13 @@ function glossaryTool(config, ctx) {
       const where = await workspaceOf(ctx, exec)
       if (where.error !== undefined) return { action, error: where.error }
       const loaded = await loadGlossary(where.cwd)
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
       const scope = (String(args?.branch ?? 'main').trim().toLowerCase() || 'main')
-      const active = action.startsWith('branch-') ? null : materialise(loaded.doc, scope)
+      // Mutating actions work on the stored table only; read-only actions see the
+      // project overlay from `.polishrc` glossary on top of it.
+      const storedActive = action.startsWith('branch-') ? null : materialise(loaded.doc, scope)
+      const active = storedActive === null ? null : withRcGlossary(storedActive, rcEff)
       let result
       if (action === 'branch-list') {
         result = { action, path: loaded.path, exists: loaded.exists, branch: 'main', entries: loaded.doc.entries, branches: branchRows(loaded.doc) }
@@ -944,7 +977,7 @@ function glossaryTool(config, ctx) {
         const audit = auditAbbreviations(found.raw, active)
         result = { action, path: loaded.path, branch: scope, source: found.source, ...audit }
       } else if (action === 'add') {
-        const merged = mergeEntries(active ?? loaded.doc, args?.entries ?? [])
+        const merged = mergeEntries(storedActive ?? loaded.doc, args?.entries ?? [])
         if (scope === 'main') {
           const saved = await saveGlossary(where.cwd, merged.doc)
           result = {
@@ -963,7 +996,7 @@ function glossaryTool(config, ctx) {
           }
         }
       } else if (action === 'remove') {
-        const cut = removeEntries(active ?? loaded.doc, args?.targets ?? [])
+        const cut = removeEntries(storedActive ?? loaded.doc, args?.targets ?? [])
         if (scope === 'main') {
           const saved = await saveGlossary(where.cwd, cut.doc)
           result = {
@@ -1006,7 +1039,7 @@ function glossaryTool(config, ctx) {
         violations: result.violations?.length,
         saved: result.saved,
       })
-      return result
+      return { ...result, ...configReceipt(rc) }
     },
   }
 }
@@ -1472,7 +1505,15 @@ function pipelineTool(config, ctx, llm) {
       if (isDocxName(args?.file)) {
         return { status: 'error', error: '插件对 .docx 只做只读体检，不改写二进制 Word 文件', hint: '用 polish_lint / polish_report / polish_preflight 直接体检 .docx；改写请先用 docx-bridge 或另存为文本' }
       }
-      const out = await runPipeline(llm, { cwd: where.cwd }, args ?? {}, eff, exec?.signal)
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
+      // Project-declared output language and terminology apply unless this call says otherwise.
+      const callInput = {
+        ...(args ?? {}),
+        ...(Array.isArray(rcEff.glossary) && rcEff.glossary.length > 0 ? { projectGlossary: rcEff.glossary } : {}),
+        ...(args?.target === undefined && (rcEff.language === 'zh' || rcEff.language === 'en') ? { target: rcEff.language } : {}),
+      }
+      const out = await runPipeline(llm, { cwd: where.cwd }, callInput, eff, exec?.signal)
       const rel = String(args?.file ?? '').trim()
       if (out.status === 'ok' && args?.write === true && rel.length > 0) {
         const polished = insideWorkspace(where.cwd, polishedPath(rel))
@@ -1489,7 +1530,7 @@ function pipelineTool(config, ctx, llm) {
             if (snap.ok) out.snapshot = snap.row.id
             // Delivery gate: lint the polished copy that was just written, so the run reports
             // whether the result is submission-clean, not just how many paragraphs were rewritten.
-            const lr = lintText(body, { format: out.format ?? 'tex', limit: 10 })
+            const lr = lintText(body, { format: out.format ?? 'tex', limit: 10, ...lintOptionsFrom(rcEff, {}) })
             out.lint = {
               verdict: lr.verdict,
               lang: lr.lang,
@@ -1507,6 +1548,8 @@ function pipelineTool(config, ctx, llm) {
               format: out.format ?? 'tex',
               template: args?.template ?? config.preset,
               precomputed: { lint: lr },
+              templateOpts: templateOptionsFrom(rcEff),
+              rubricOpts: rubricOptionsFrom(rcEff),
             })
             out.preflight = {
               verdict: pf.verdict,
@@ -1933,6 +1976,7 @@ function rubricTool(config, ctx) {
       template: { type: 'string', enum: RUBRIC_IDS, description: 'Scoring profile; default cumcm.' },
       format: { type: 'string', enum: ['tex', 'typ', 'md', 'txt'], description: 'Override format detection.' },
       withMath: { type: 'boolean', description: 'Fold the maths statics into the to-do list; default true.' },
+      minWordsAbstract: { type: 'integer', description: 'Override the abstract length floor (default per profile: cumcm 150 / mcm 180 / generic 120); .polishrc limits.minWordsAbstract also sets it.' },
     },
     output: {
       schema: {
@@ -1949,6 +1993,7 @@ function rubricTool(config, ctx) {
           stats: { type: 'object', additionalProperties: true },
           note: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => {
@@ -1964,12 +2009,21 @@ function rubricTool(config, ctx) {
       },
     },
     async execute(args, exec) {
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
       const loaded = await loadSource(ctx, args, exec, 'RUBRIC')
-      if (loaded.error !== undefined) return { error: loaded.error, score: 0, blocks: [], missing: [], todos: [], stats: {}, template: args?.template ?? 'cumcm', templateLabel: '', source: '', note: '' }
+      if (loaded.error !== undefined) return { error: loaded.error, score: 0, blocks: [], missing: [], todos: [], stats: {}, template: args?.template ?? 'cumcm', templateLabel: '', source: '', note: '', ...configReceipt(rc) }
       const math = args?.withMath === false ? undefined : inspectMath(loaded.raw, { format: loaded.format })
-      const out = auditRubric(loaded.raw, { template: args?.template, format: loaded.format, ...(math ? { mathReport: math } : {}) })
+      const argFloor = Number(args?.minWordsAbstract)
+      const out = auditRubric(loaded.raw, {
+        template: args?.template,
+        format: loaded.format,
+        ...(math ? { mathReport: math } : {}),
+        ...rubricOptionsFrom(rcEff),
+        ...(Number.isFinite(argFloor) && argFloor > 0 ? { minWordsAbstract: Math.floor(argFloor) } : {}),
+      })
       record('rubric', { source: loaded.source, score: out.score, template: out.template, missing: out.missing.length })
-      return { ...out, source: loaded.source, format: loaded.format }
+      return { ...out, source: loaded.source, format: loaded.format, ...configReceipt(rc) }
     },
   }
 }
@@ -2056,6 +2110,7 @@ function traceTool(config, ctx) {
           omitted: { type: 'integer' },
           note: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => {
@@ -2074,9 +2129,15 @@ function traceTool(config, ctx) {
     async execute(args, exec) {
       const loaded = await loadSource(ctx, args, exec, 'TRACE')
       if (loaded.error !== undefined) return { score: 0, verdict: 'low', error: loaded.error, stats: {}, signals: [], sentences: [], hotspots: [], omitted: 0, note: '', source: '', format: loaded.format ?? 'tex' }
-      const out = traceScore(loaded.raw, { limit: args?.limit, threshold: args?.threshold })
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
+      const out = traceScore(loaded.raw, {
+        limit: args?.limit,
+        threshold: args?.threshold ?? pickLimit(rcEff, 'threshold', 6),
+        ...(rcWordList(rcEff, 'buzzwords') ? { buzzwords: rcWordList(rcEff, 'buzzwords') } : {}),
+      })
       record('trace', { source: loaded.source, score: out.score, risky: out.stats.risky })
-      return { ...out, source: loaded.source, format: loaded.format }
+      return { ...out, source: loaded.source, format: loaded.format, ...configReceipt(rc) }
     },
   }
 }
@@ -2130,6 +2191,7 @@ function humanizeTool(config, ctx) {
       routes: { type: 'array', items: { type: 'string' } },
       path: { type: 'string' },
       error: { type: 'string' },
+      ...RC_RECEIPT_PROPS,
     },
   }
   const empty = (message) => ({
@@ -2201,6 +2263,12 @@ function humanizeTool(config, ctx) {
     async execute(args, exec) {
       const action = ['assess', 'prescribe', 'deai', 'rewrite'].includes(args?.action) ? args.action : 'assess'
       const eff = withPreset(config, args?.preset)
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
+      // One hotspot threshold for every humanize action, including deai and the
+      // rewrite closing assessment; the single-call argument still wins.
+      const rcHumanize = rcDetectorOptions(rcEff).humanize
+      const policy = { ...rcHumanize, threshold: args?.threshold ?? rcHumanize.threshold }
       // A workspace is only needed for the per-project guard rules. Inline text in a
       // session that never opened a file must still be measurable and de-AI-able.
       const bound = await withWorkspaceRules(ctx, eff, exec)
@@ -2239,10 +2307,11 @@ function humanizeTool(config, ctx) {
         remaining: {},
         guard: {},
         routes: [],
+        ...configReceipt(rc),
       }
 
       if (action === 'assess' || action === 'prescribe') {
-        const report = assess(loaded.raw, { threshold: args?.threshold })
+        const report = assess(loaded.raw, policy)
         record('humanize', { action, score: report.score, verdict: report.verdict })
         if (action === 'assess') {
           return {
@@ -2260,7 +2329,7 @@ function humanizeTool(config, ctx) {
             note: report.note,
           }
         }
-        const plan = prescribe(loaded.raw, { limit: args?.limit, threshold: args?.threshold })
+        const plan = prescribe(loaded.raw, { limit: args?.limit, ...policy })
         return {
           ...base,
           score: plan.score,
@@ -2279,6 +2348,7 @@ function humanizeTool(config, ctx) {
       const local = deai(loaded.raw, {
         format,
         strength: args?.strength,
+        ...policy,
         protectedPhrases: guard.protectedPhrases ?? [],
         ...(args?.limit === undefined ? {} : { limit: args.limit }),
       })
@@ -2339,7 +2409,7 @@ function humanizeTool(config, ctx) {
         }
       }
 
-      const after = action === 'rewrite' ? assess(final.text, { threshold: args?.threshold }) : null
+      const after = action === 'rewrite' ? assess(final.text, policy) : null
       const scoreAfter = after === null ? final.scoreAfter : after.score
       const verdictAfter = after === null ? final.verdictAfter : after.verdict
       let path = ''
@@ -2465,6 +2535,7 @@ function gptTool(config, ctx) {
       panelPath: { type: 'string' },
       panelError: { type: 'string' },
       error: { type: 'string' },
+      ...RC_RECEIPT_PROPS,
     },
   }
   return {
@@ -2539,15 +2610,18 @@ function gptTool(config, ctx) {
         }
       }
       const format = loaded.format ?? 'tex'
+      const rc = await projectConfig(ctx, exec)
+      const rcGpt = rcDetectorOptions(rc.merged?.effective ?? {}).gpt
+      const receipt = configReceipt(rc)
       if (action === 'detect') {
-        const out = gptSignature(loaded.raw, { limit: args?.limit ?? 40 })
+        const out = gptSignature(loaded.raw, { limit: args?.limit ?? 40, ...rcGpt })
         record('gpt', { action, score: out.score, density: out.density })
-        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, signals: out.signals, rows: out.rows, omitted: out.omitted, stats: out.stats, note: out.note }
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, signals: out.signals, rows: out.rows, omitted: out.omitted, stats: out.stats, note: out.note, ...receipt }
       }
       if (action === 'prescribe') {
-        const out = gptPrescribe(loaded.raw, { limit: args?.limit ?? 24 })
+        const out = gptPrescribe(loaded.raw, { limit: args?.limit ?? 24, ...rcGpt })
         record('gpt', { action, score: out.score, items: out.items.length })
-        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, items: out.items, omitted: out.omitted, counts: out.counts, safeAutoCount: out.safeAutoCount, stats: out.stats, summary: out.summary, note: out.note }
+        return { action, ok: true, error: '', source: loaded.source || '(inline)', format, score: out.score, verdict: out.verdict, density: out.density, families: out.families, paragraphs: out.paragraphs, openingScore: out.openingScore ?? out.score, items: out.items, omitted: out.omitted, counts: out.counts, safeAutoCount: out.safeAutoCount, stats: out.stats, summary: out.summary, note: out.note, ...receipt }
       }
       // repair
       const out = deGpt(loaded.raw, { format, limit: args?.limit ?? 200 })
@@ -2579,7 +2653,7 @@ function gptTool(config, ctx) {
         }
       }
       record('gpt', { action, from: out.scoreBefore, to: out.scoreAfter, edits: out.edits.length, changes: out.changes.length })
-      return { action, ok: true, error: '', source: loaded.source || '(inline)', format, text: out.text, changed: out.changed, edits: out.edits, changes: out.changes, patches: out.patches, skipped: out.skipped, scoreBefore: out.scoreBefore, scoreAfter: out.scoreAfter, delta: out.delta, verdictBefore: out.verdictBefore, verdictAfter: out.verdictAfter, densityBefore: out.densityBefore, densityAfter: out.densityAfter, density: out.densityAfter, remaining: out.remaining, score: out.scoreAfter, verdict: out.verdictAfter, path, panelPath, panelError, note: out.note }
+      return { action, ok: true, error: '', source: loaded.source || '(inline)', format, text: out.text, changed: out.changed, edits: out.edits, changes: out.changes, patches: out.patches, skipped: out.skipped, scoreBefore: out.scoreBefore, scoreAfter: out.scoreAfter, delta: out.delta, verdictBefore: out.verdictBefore, verdictAfter: out.verdictAfter, densityBefore: out.densityBefore, densityAfter: out.densityAfter, density: out.densityAfter, remaining: out.remaining, score: out.scoreAfter, verdict: out.verdictAfter, path, panelPath, panelError, note: out.note, ...receipt }
     },
   }
 }
@@ -2805,8 +2879,9 @@ function translateTool(config, ctx, llm) {
       if (editable.length === 0) return { status: 'noop', error: '没有可翻译的正文段', source: loaded.source, format, target, stats: {}, records: [] }
       const limit = Math.max(1, Math.min(Number(args?.maxUnits) || config.pipelineMaxUnits, editable.length))
       const queue = editable.slice(0, limit)
+      const rc = await projectConfig(ctx, exec)
       const { doc: stored } = await loadGlossary(where.cwd)
-      const glossaryDoc = materialise(stored, String(args?.branch ?? 'main'))
+      const glossaryDoc = withRcGlossary(materialise(stored, String(args?.branch ?? 'main')), rc.merged?.effective ?? {})
       const records = []
       const rewrites = []
       let formulas = 0
@@ -3029,6 +3104,9 @@ function templateTool(config, ctx) {
           },
         },
       },
+      minSectionWords: { type: 'integer', description: 'Sections shorter than this many characters count as empty_section (default 20); .polishrc limits.minSectionWords also sets it.' },
+      requireSections: { type: 'object', additionalProperties: true, description: 'Call-level override of .polishrc sections.require: { slotKey: true|false }. Existing template slots can be promoted or demoted; an unknown name set to true becomes a new required slot matched literally (order-free).' },
+      tolerateEmpty: { type: 'array', items: { type: 'string' }, description: 'Call-level override of .polishrc sections.tolerateEmpty: slot keys or titles allowed to be empty without an empty_section issue.' },
     },
     output: {
       schema: {
@@ -3045,6 +3123,7 @@ function templateTool(config, ctx) {
           missing: { type: 'array', items: { type: 'object', additionalProperties: true } },
           note: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => {
@@ -3059,11 +3138,25 @@ function templateTool(config, ctx) {
       },
     },
     async execute(args, exec) {
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
       const loaded = await loadSource(ctx, args, exec, 'TEMPLATE')
-      if (loaded.error !== undefined) return { verdict: 'empty', error: loaded.error, stats: {}, outline: [], issues: [], missing: [], template: args?.template ?? 'cumcm', templateLabel: '', source: '', format: loaded.format ?? 'tex', note: '' }
-      const out = checkTemplate(loaded.raw, { template: args?.template, format: loaded.format, ...(Array.isArray(args?.sections) && args.sections.length > 0 ? { sequence: args.sections } : {}) })
+      if (loaded.error !== undefined) return { verdict: 'empty', error: loaded.error, stats: {}, outline: [], issues: [], missing: [], template: args?.template ?? 'cumcm', templateLabel: '', source: '', format: loaded.format ?? 'tex', note: '', ...configReceipt(rc) }
+      const argFloor = Number(args?.minSectionWords)
+      const rcTemplate = templateOptionsFrom(rcEff)
+      const argRequire = args?.requireSections && typeof args.requireSections === 'object' && !Array.isArray(args.requireSections) ? args.requireSections : null
+      const argTolerate = Array.isArray(args?.tolerateEmpty) ? args.tolerateEmpty : null
+      const out = checkTemplate(loaded.raw, {
+        template: args?.template,
+        format: loaded.format,
+        ...rcTemplate,
+        ...(Number.isFinite(argFloor) && argFloor > 0 ? { minSectionWords: Math.floor(argFloor) } : {}),
+        ...(argRequire ? { require: { ...(rcTemplate.require ?? {}), ...argRequire } } : {}),
+        ...(argTolerate && argTolerate.length > 0 ? { tolerateEmpty: argTolerate } : {}),
+        ...(Array.isArray(args?.sections) && args.sections.length > 0 ? { sequence: args.sections } : {}),
+      })
       record('template', { source: loaded.source, verdict: out.verdict, issues: out.issues.length, missing: out.missing.length })
-      return { ...out, source: loaded.source, format: loaded.format }
+      return { ...out, source: loaded.source, format: loaded.format, ...configReceipt(rc) }
     },
   }
 }
@@ -3131,10 +3224,18 @@ function queueTool(config, ctx, llm) {
           }
         }
         const eff = withPreset(config, args?.preset)
+        // Snapshot the project rules at enqueue time: the background runner reuses
+        // these opts (including retry), so the queued job sees the same terminology
+        // and default output language the caller saw.
+        const rcQueued = await projectConfig(ctx, exec)
+        const rcQueuedEff = rcQueued.merged?.effective ?? {}
         const opts = {
           ...(args?.mode === undefined ? {} : { mode: args.mode }),
-          ...(args?.target === undefined ? {} : { target: args.target }),
+          ...(args?.target === undefined
+            ? (rcQueuedEff.language === 'zh' || rcQueuedEff.language === 'en' ? { target: rcQueuedEff.language } : {})
+            : { target: args.target }),
           ...(args?.maxUnits === undefined ? {} : { maxUnits: args.maxUnits }),
+          ...(Array.isArray(rcQueuedEff.glossary) && rcQueuedEff.glossary.length > 0 ? { projectGlossary: rcQueuedEff.glossary } : {}),
         }
         const out = await enqueue({ llm, cwd: where.cwd, cfg: eff }, {
           files: args?.files ?? [],
@@ -3208,13 +3309,27 @@ async function collectRoundAudit(cwd, config, options = {}) {
   // section-template id. Never leak it into the deterministic scanners.
   const rubricId = RUBRIC_IDS.includes(options.template) ? options.template : 'cumcm'
   const templateId = TEMPLATE_IDS.includes(options.template) ? options.template : rubricId
+  // The board and the audit report must measure under the same project rulebook
+  // as the standalone tools. Reading `.polishrc` here is one small file read and
+  // keeps a disabled family / custom vocabulary from reappearing on the panel.
+  let rcEff = {}
+  try {
+    const foundRc = await findRc(cwd)
+    if (foundRc.found) {
+      const parsedRc = parseRc(foundRc.raw)
+      if (parsedRc.value) rcEff = mergeRc({ rc: { ...normalizeRc(parsedRc.value), path: foundRc.path } }).effective
+    }
+  } catch {
+    rcEff = {}
+  }
+  const rcOpts = rcDetectorOptions(rcEff)
   const math = scan ? inspectMath(loaded.raw, { format: loaded.format }) : undefined
   const refsResult = scan ? checkRefs(loaded.raw, { format: loaded.format, files: await listWorkspaceFiles(cwd) }) : undefined
-  const trace = scan ? traceScore(loaded.raw, { format: loaded.format }) : undefined
-  const lint = scan ? lintText(loaded.raw, { format: loaded.format, limit: 10 }) : undefined
-  const templateCheck = scan ? checkTemplate(loaded.raw, { template: templateId, format: loaded.format }) : undefined
+  const trace = scan ? traceScore(loaded.raw, { format: loaded.format, ...rcOpts.trace }) : undefined
+  const lint = scan ? lintText(loaded.raw, { format: loaded.format, limit: 10, ...lintOptionsFrom(rcEff, {}) }) : undefined
+  const templateCheck = scan ? checkTemplate(loaded.raw, { template: templateId, format: loaded.format, ...templateOptionsFrom(rcEff) }) : undefined
   const grammarCheck = scan ? checkGrammar(loaded.raw, { limit: 10 }) : undefined
-  const rubric = scan ? auditRubric(loaded.raw, { template: rubricId, format: loaded.format, mathReport: math }) : undefined
+  const rubric = scan ? auditRubric(loaded.raw, { template: rubricId, format: loaded.format, mathReport: math, ...rubricOptionsFrom(rcEff) }) : undefined
   // The board already measured every gate except template/grammar; hand those
   // results to preflight instead of scanning the same manuscript twice.
   const preflight = scan ? runPreflight(loaded.raw, {
@@ -3224,8 +3339,10 @@ async function collectRoundAudit(cwd, config, options = {}) {
   }) : undefined
   // Human-voice measurement is local and deterministic, so the board and the report can
   // carry it without spending a token.
-  const voice = scan ? assess(loaded.raw, {}) : undefined
-  const glossaryDoc = (await loadGlossary(cwd)).doc
+  // `trace` was just measured with the same rc options the humanize probe would use,
+  // so hand it over instead of scanning the manuscript a second time.
+  const voice = scan ? assess(loaded.raw, { ...rcOpts.humanize, ...(trace === undefined ? {} : { precomputed: { trace } }) }) : undefined
+  const glossaryDoc = withRcGlossary((await loadGlossary(cwd)).doc, rcEff)
   const violations = loaded.raw.length > 0 ? auditText(loaded.raw, glossaryDoc).violations.length : 0
   const rulesFile = (await loadRules(cwd)).rules
   // Show what is actually enforced, not the raw file: the patch floor and the
@@ -3529,7 +3646,7 @@ function captionBodies(text) {
 function lintTool(config, ctx) {
   return {
     name: 'polish_lint',
-    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。另按 TeXtidote 的 sh:* 规则查 LaTeX 结构：章节标题首字母大小写与句末标点、题注是否以句点结尾、\\cite/\\ref 前后间距、Figure 3/表 1 这类硬编码编号（应改 \\ref）、\\includegraphics 绝对路径、\\newpage 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词；英文另查被动语态占比（passiveLimit 可调，默认 35%，≥8 句才判）、不可比形容词（very unique）与冗余缩写（PIN number）。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。传 .docx/.docm 时只读抽取正文体检，不改写 Word 文件。',
+    description: '机器化写作 lint：交付前跑一遍，确定性挑出格式/转义/全角标点/多余空格/引用格式/无数据强断词/GPT 句式/AI 味的硬伤，输出 PASS/WARN/FAIL + findings + todos。纯本地零 token、不联网、绝不改原文。tex 才查裸 % _ & #（且已屏蔽 $...$ 公式内合法字符，不误报）；中文全角标点不会被当成"拉丁混全角"。另按 TeXtidote 的 sh:* 规则查 LaTeX 结构：章节标题首字母大小写与句末标点、题注是否以句点结尾、\\cite/\\ref 前后间距、Figure 3/表 1 这类硬编码编号（应改 \\ref）、\\includegraphics 绝对路径、\\newpage 硬分页、堆叠标题与层级跳级、单子节、章节正文不足 100 词（shortSectionWords 可调）；英文另查被动语态占比（passiveLimit 可调，默认 35%，≥8 句才判）、不可比形容词（very unique）与冗余缩写（PIN number）。判定遵循"信号≠证据、看共现"：GPT 分或 hedge 单独最多 warn，≥2 项软信号叠加或有机械硬伤才 fail。LLM 必须按 FAIL 的 todos 逐条修。传 .docx/.docm 时只读抽取正文体检，不改写 Word 文件。',
     parameters: {
       file: { type: 'string', description: 'Manuscript path relative to the working directory.' },
       text: { type: 'string', description: 'Inline source instead of a file.' },
@@ -3537,6 +3654,7 @@ function lintTool(config, ctx) {
       gptLimit: { type: 'integer', description: 'Cap on GPT rows fed to gptSignature; default 45.' },
       hedgingLimit: { type: 'integer', description: 'Allowed un-backed strong claims before a hedge soft-signal fires; default 2.' },
       passiveLimit: { type: 'number', description: 'Passive-voice sentence ratio that triggers the advisory passive_density finding; default 0.35 (needs >=8 sentences).' },
+      shortSectionWords: { type: 'integer', description: 'Sections whose body is shorter than this many words are reported as section_short; default 100 (TeXtidote sh:seclen). .polishrc limits.shortSectionWords also sets it.' },
       limit: { type: 'integer', description: 'Max findings returned; default 80.' },
     },
     output: {
@@ -3563,9 +3681,7 @@ function lintTool(config, ctx) {
           note: { type: 'string' },
           source: { type: 'string' },
           format: { type: 'string' },
-          configPath: { type: 'string' },
-          configWarnings: { type: 'array', items: { type: 'object', additionalProperties: true } },
-          ignoredKeys: { type: 'array', items: { type: 'string' } },
+          ...RC_RECEIPT_PROPS,
           error: { type: 'string' },
         },
       },
@@ -3597,18 +3713,14 @@ function lintTool(config, ctx) {
       const format = loaded.format ?? 'tex'
       const rc = await projectConfig(ctx, exec)
       const eff = rc.merged?.effective ?? {}
-      const strongWords = eff.words?.strongClaims
       const out = lintText(loaded.raw, {
         format,
-        gptLimit: args?.gptLimit ?? 45,
-        hedgingLimit: Number.isFinite(Number(args?.hedgingLimit)) ? Math.max(0, Math.floor(Number(args.hedgingLimit))) : pickLimit(eff, 'hedgingLimit', 2),
-        ...(Number.isFinite(Number(args?.passiveLimit)) ? { passiveLimit: Number(args.passiveLimit) } : (eff.limits?.passiveLimit !== undefined ? { passiveLimit: eff.limits.passiveLimit } : {})),
-        ...(strongWords?.replace?.length ? { strongWords: strongWords.replace } : (strongWords?.extend?.length ? { extraStrong: strongWords.extend } : {})),
+        ...lintOptionsFrom(eff, args),
         limit: args?.limit ?? 80,
       })
       return {
         ...out, source: loaded.source || '(inline)', format, error: '',
-        ...(rc.found ? { configPath: rc.path, configWarnings: rc.warnings, ignoredKeys: rc.ignoredKeys } : {}),
+        ...configReceipt(rc),
       }
     },
   }
@@ -3664,8 +3776,10 @@ function captionTool(config, ctx, llm) {
           routes: { type: 'array', items: { type: 'object', additionalProperties: true } },
           attempts: { type: 'array', items: { type: 'object', additionalProperties: true } },
           warning: { type: 'string' },
+          note: { type: 'string' },
           error: { type: 'string' },
           hint: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, value) => {
@@ -3695,50 +3809,57 @@ function captionTool(config, ctx, llm) {
       }
     },
     async execute(args, exec) {
+      const rc = await projectConfig(ctx, exec)
+      const captionCfg = captionOptionsFrom(rc.merged?.effective ?? {})
+      const receipt = configReceipt(rc)
+      const done = value => ({ ...value, ...receipt })
+      const argMax = Number(args?.maxWords)
+      const maxWords = Number.isFinite(argMax) && argMax > 0 ? Math.trunc(argMax) : captionCfg.maxWords
       const kind = args?.kind === 'table' ? 'table' : 'figure'
       const defined = Array.isArray(args?.definedAcronyms) ? args.definedAcronyms : []
-      const lintOpts = { kind, ...(args?.maxWords ? { maxWords: args.maxWords } : {}), definedAcronyms: defined }
+      const lintOpts = { kind, ...(maxWords !== undefined ? { maxWords } : {}), definedAcronyms: defined }
       const loaded = await loadSource(ctx, args, exec, 'CAPTION')
       const base = { action: String(args?.action ?? 'lint'), kind, source: loaded.source ?? '(inline)', format: loaded.format ?? 'txt' }
       if (loaded.error !== undefined && String(args?.caption ?? args?.text ?? '').trim().length === 0) {
-        return { ...base, status: 'error', ok: false, error: loaded.error, findings: [], stats: {} }
+        return done({ ...base, status: 'error', ok: false, error: loaded.error, findings: [], stats: {} })
       }
       const raw = loaded.raw ?? ''
 
       if (args?.action === 'echo') {
-        const out = captionRefEcho(raw, { minOverlap: args?.minOverlap })
-        return { ...base, action: 'echo', status: 'ok', ok: out.verdict === 'pass', ...out }
+        const minOverlap = args?.minOverlap ?? captionCfg.minOverlap
+        const out = captionRefEcho(raw, { minOverlap })
+        return done({ ...base, action: 'echo', status: 'ok', ok: out.verdict === 'pass', ...out })
       }
 
       if (args?.action !== 'draft') {
         const one = String(args?.caption ?? args?.text ?? '')
         if (one.trim().length > 0) {
           const out = lintCaption(one, lintOpts)
-          return { ...base, action: 'lint', status: 'ok', ...out }
+          return done({ ...base, action: 'lint', status: 'ok', ...out })
         }
         const bodies = captionBodies(raw)
         if (bodies.length === 0) {
-          return { ...base, action: 'lint', status: 'empty', ok: false, verdict: 'warn',
+          return done({ ...base, action: 'lint', status: 'empty', ok: false, verdict: 'warn',
             stats: { words: 0, maxWords: lintOpts.maxWords ?? CAPTION_MAX_WORDS[kind] }, findings: [],
-            error: '没有找到 \\caption{}，且未提供 caption/text', hint: '传 file=.tex 批量检查，或直接给 caption="…"。' }
+            error: '没有找到 \\caption{}，且未提供 caption/text', hint: '传 file=.tex 批量检查，或直接给 caption="…"。' })
         }
         const rows = bodies.map((body, index) => { const r = lintCaption(body, lintOpts); return { index: index + 1, text: body.slice(0, 240), verdict: r.verdict, ok: r.ok, stats: r.stats, findings: r.findings } })
         const worst = rows.some(r => r.verdict === 'fail') ? 'fail' : rows.some(r => r.verdict === 'warn') ? 'warn' : 'pass'
         const first = rows[0] ?? { stats: {}, findings: [] }
-        return { ...base, action: 'lint', status: 'ok', ok: worst === 'pass', verdict: worst,
-          stats: { ...first.stats, blocks: rows.length }, findings: rows.flatMap(r => r.findings.map(f => ({ ...f, caption: r.index }))), captions: rows }
+        return done({ ...base, action: 'lint', status: 'ok', ok: worst === 'pass', verdict: worst,
+          stats: { ...first.stats, blocks: rows.length }, findings: rows.flatMap(r => r.findings.map(f => ({ ...f, caption: r.index }))), captions: rows })
       }
 
       const pair = captionPrompt({
         kind, subject: args?.subject, method: args?.method, xLabel: args?.xLabel, yLabel: args?.yLabel,
         units: args?.units, keyNumbers: args?.keyNumbers, takeaways: args?.takeaways, subfigures: args?.subfigures,
-        lang: args?.lang, styleNote: args?.styleNote ?? config.styleNote ?? '',
+        lang: args?.lang ?? captionCfg.lang, styleNote: args?.styleNote ?? config.styleNote ?? '', maxWords,
       })
       const promptOut = { system: pair.system, user: pair.user }
       if (llm == null || typeof selectRoutes !== 'function') {
         const out = lintCaption(String(args?.caption ?? args?.text ?? ''), lintOpts)
-        return { ...base, action: 'draft', status: 'degraded', ...out, prompt: promptOut,
-          warning: '无可用 llm 服务：只返回提示词与（若有）题注自检。', hint: '把 prompt.user 交给模型，再 action=lint 复查输出。' }
+        return done({ ...base, action: 'draft', status: 'degraded', ...out, prompt: promptOut,
+          warning: '无可用 llm 服务：只返回提示词与（若有）题注自检。', hint: '把 prompt.user 交给模型，再 action=lint 复查输出。' })
       }
       const picked = await selectRoutes(llm, {
         models: Array.isArray(args?.models) ? args.models.filter(Boolean) : [],
@@ -3747,9 +3868,9 @@ function captionTool(config, ctx, llm) {
       }).catch(() => ({ chosen: [], rejected: ['路由发现失败'] }))
       if (picked.chosen.length === 0) {
         const out = lintCaption(String(args?.caption ?? args?.text ?? ''), lintOpts)
-        return { ...base, action: 'draft', status: 'unavailable', ...out, prompt: promptOut,
+        return done({ ...base, action: 'draft', status: 'unavailable', ...out, prompt: promptOut,
           warning: `没有可用模型路由${(picked.rejected ?? []).length ? `：${picked.rejected.join('；')}` : ''}。`,
-          hint: '用 polish_models 看已注册 provider，或传 models=["provider/model"]。' }
+          hint: '用 polish_models 看已注册 provider，或传 models=["provider/model"]。' })
       }
       const messages = buildCaptionMessages(pair, String(args?.text ?? raw ?? ''))
       const attempts = []
@@ -3781,12 +3902,12 @@ function captionTool(config, ctx, llm) {
         }
       }
       if (best === null) {
-        return { ...base, action: 'draft', status: 'error', ok: false, verdict: 'fail', stats: {}, findings: [],
+        return done({ ...base, action: 'draft', status: 'error', ok: false, verdict: 'fail', stats: {}, findings: [],
           prompt: promptOut, routes: picked.chosen.map(r => ({ provider: r.provider, model: r.model })), attempts,
-          error: '所有路由都没返回可用题注', hint: '看 attempts 里的错误；或改用 action=lint 自检已有题注。' }
+          error: '所有路由都没返回可用题注', hint: '看 attempts 里的错误；或改用 action=lint 自检已有题注。' })
       }
       const c = best.candidate
-      return {
+      return done({
         ...base, action: 'draft', status: 'ok',
         ok: c.ok, verdict: c.verdict, stats: c.stats, findings: c.findings,
         caption: c.caption,
@@ -3797,7 +3918,7 @@ function captionTool(config, ctx, llm) {
         routes: picked.chosen.map(r => ({ provider: r.provider, model: r.model })),
         attempts,
         ...(c.verdict === 'pass' ? {} : { warning: `题注自检为 ${c.verdict.toUpperCase()}：按 findings 让模型重写，或手工改后再 action=lint。` }),
-      }
+      })
     },
   }
 }
@@ -3820,10 +3941,10 @@ function bibTool(config, ctx) {
       tex: { type: 'string', description: 'Inline manuscript source, to cross-check \\cite keys and to host the sentences for context/density/claims.' },
       texFile: { type: 'string', description: 'Manuscript path for the same cross-check (wins over nothing; tex is used if both are given).' },
       limit: { type: 'integer', description: 'Max findings returned; default 80.' },
-      minSentenceTopics: { type: 'integer', description: 'action=context：句子主题词低于此数不判定（默认 5，下限 3）。' },
-      pileUp: { type: 'integer', description: 'action=density：单段引用键上限（默认 6）。' },
-      minWords: { type: 'integer', description: 'action=density：章节零引用告警的最少词数（默认 120）。' },
-      window: { type: 'integer', description: 'action=claims：引用可在其后多少句内出现（默认 1）。' },
+      minSentenceTopics: { type: 'integer', description: 'action=context：句子主题词低于此数不判定（默认 5，下限 3）；.polishrc limits.minSentenceTopics 也生效。' },
+      pileUp: { type: 'integer', description: 'action=density：单段引用键上限（默认 6）；.polishrc limits.pileUp 也生效。' },
+      minWords: { type: 'integer', description: 'action=density：章节零引用告警的最少词数（默认 120）；.polishrc limits.minWords 也生效。' },
+      window: { type: 'integer', description: 'action=claims：引用可在其后多少句内出现（默认 1）；.polishrc limits.window 也生效。' },
       nowYear: { type: 'integer', description: 'Override the current year for freshness/crosscheck (tests). Defaults to the system year.' },
       verify: { type: 'boolean', description: 'action=verify must set this true to touch the network; otherwise the call degrades to offline crosscheck.' },
       provider: { type: 'string', enum: ['crossref', 's2'], description: 'Metadata provider for action=verify; default crossref.' },
@@ -3853,6 +3974,7 @@ function bibTool(config, ctx) {
           todos: { type: 'array', items: { type: 'string' } },
           note: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, v) => {
@@ -3930,20 +4052,27 @@ function bibTool(config, ctx) {
     },
     async execute(args, exec) {
       const action = String(args?.action ?? 'check')
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
       const loaded = await loadSource(ctx, args, exec, 'BIB')
       if (loaded.error !== undefined) {
-        return { ok: false, action, verdict: 'pass', source: String(args?.file ?? '(inline)'), format: 'bib', stats: {}, findings: [], todos: [], note: '', error: loaded.error }
+        return { ok: false, action, verdict: 'pass', source: String(args?.file ?? '(inline)'), format: 'bib', stats: {}, findings: [], todos: [], note: '', error: loaded.error, ...configReceipt(rc) }
       }
       let tex = String(args?.tex ?? '')
       if (tex.trim().length === 0 && typeof args?.texFile === 'string' && args.texFile !== '') {
         const other = await loadSource(ctx, { file: args.texFile }, exec, 'BIB')
         if (other.error === undefined) tex = other.raw
       }
-      const common = { source: loaded.source || '(inline)', format: 'bib', error: '' }
-      if (action === 'context') return { ...matchCiteContext(tex, loaded.raw, { minSentenceTopics: args?.minSentenceTopics, limit: args?.limit }), action, ...common }
-      if (action === 'density') return { ...citeDensity(tex, { pileUp: args?.pileUp, minWords: args?.minWords, limit: args?.limit }), action, ...common }
+      const common = { source: loaded.source || '(inline)', format: 'bib', error: '', ...configReceipt(rc) }
+      // Project limits fill the gaps only; an explicit call argument always wins.
+      const minSentenceTopics = args?.minSentenceTopics ?? pickLimit(rcEff, 'minSentenceTopics', undefined)
+      const pileUp = args?.pileUp ?? pickLimit(rcEff, 'pileUp', undefined)
+      const minWords = args?.minWords ?? pickLimit(rcEff, 'minWords', undefined)
+      const window = args?.window ?? pickLimit(rcEff, 'window', undefined)
+      if (action === 'context') return { ...matchCiteContext(tex, loaded.raw, { minSentenceTopics, limit: args?.limit }), action, ...common }
+      if (action === 'density') return { ...citeDensity(tex, { pileUp, minWords, limit: args?.limit }), action, ...common }
       if (action === 'freshness') return { ...bibFreshness(loaded.raw, { nowYear: args?.nowYear, limit: args?.limit }), action, ...common }
-      if (action === 'claims') return { ...claimCoverage(tex, { window: args?.window, limit: args?.limit }), action, ...common }
+      if (action === 'claims') return { ...claimCoverage(tex, { window, limit: args?.limit }), action, ...common }
       if (action === 'crosscheck') return { ...crossCheckIds(loaded.raw, { nowYear: args?.nowYear, limit: args?.limit }), action, ...common }
       if (action === 'verify') {
         if (args?.refresh === true) {
@@ -4178,6 +4307,7 @@ function englishTool(config, ctx) {
           source: { type: 'string' },
           format: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, v) => {
@@ -4223,7 +4353,7 @@ function englishTool(config, ctx) {
         }
         const badge = { pass: '✓ PASS', warn: '⚠ WARN' }[v.verdict] ?? v.verdict
         return text([
-          `${badge} — 英文写作体检 · ${v.source ?? ''} · ${v.section ?? '未识别章节'} · ${v.score ?? 100}/100`,
+          `${badge} — 英文写作体检 · ${v.source ?? ''} · ${v.section || '未识别章节'} · ${v.score ?? 100}/100`,
           `句 ${v.stats?.sentences ?? 0} · 段 ${v.stats?.paragraphs ?? 0} · 词 ${v.stats?.words ?? 0} · 名词化 ${v.stats?.nominalisationPer100 ?? 0}/100`,
           ...(v.stats?.tense !== undefined && v.stats.tense !== null
             ? [`时态：现在 ${v.stats.tense.present ?? 0} / 过去 ${v.stats.tense.past ?? 0}`] : []),
@@ -4246,18 +4376,21 @@ function englishTool(config, ctx) {
       if (loaded.error !== undefined) {
         return { ok: false, action, verdict: 'pass', score: 100, hotspots: [], stats: {}, todos: [], note: '', source: String(args?.file ?? '(inline)'), format: 'txt', error: loaded.error }
       }
+      const rc = await projectConfig(ctx, exec)
+      const rcEnglish = rcDetectorOptions(rc.merged?.effective ?? {}).english
+      const receipt = configReceipt(rc)
       if (action === 'abstract') {
         const report = inspectAbstract(loaded.raw, {
           format: loaded.format ?? 'txt',
           minWords: args?.minWords,
           maxWords: args?.maxWords,
         })
-        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '', ...receipt }
       }
       if (action === 'voice') {
         const report = sectionVoice(loaded.raw, { format: loaded.format ?? 'txt' })
         const { sections: _rows, ...rest } = report
-        return { ...rest, voiceSections: _rows, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+        return { ...rest, voiceSections: _rows, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '', ...receipt }
       }
       if (action === 'citation') {
         let types = args?.referenceTypes
@@ -4265,14 +4398,17 @@ function englishTool(config, ctx) {
           types = inferReferenceTypes(args.bib)
         }
         const report = inspectCitations(loaded.raw, { format: loaded.format ?? 'txt', referenceTypes: types ?? {} })
-        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+        return { ...report, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '', ...receipt }
       }
       const out = assessEnglish(loaded.raw, {
         format: loaded.format ?? 'txt',
         section: args?.section,
         limit: args?.limit ?? 20,
+        ...rcEnglish,
       })
-      return { ...out, ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '' }
+      // `assessEnglish` uses `section: null` when it cannot identify an IMRaD
+      // section; the tool schema declares `section` as a string.
+      return { ...out, section: out.section ?? '', ok: true, action, source: loaded.source || '(inline)', format: loaded.format ?? 'txt', error: '', ...receipt }
     },
   }
 }
@@ -4324,6 +4460,7 @@ function preflightTool(config, ctx) {
           markdown: { type: 'string' },
           path: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, v) => {
@@ -4353,12 +4490,19 @@ function preflightTool(config, ctx) {
         }
         bib = other.raw
       }
+      const rc = await projectConfig(ctx, exec)
+      const rcEff = rc.merged?.effective ?? {}
+      const rcOpts = rcDetectorOptions(rcEff)
       const out = runPreflight(loaded.raw, {
         format: loaded.format ?? 'tex',
         template: args?.template ?? 'cumcm',
         strict: args?.strict === true,
         checks: Array.isArray(args?.checks) ? args.checks.filter(x => typeof x === 'string') : undefined,
         bib,
+        lint: lintOptionsFrom(rcEff, {}),
+        trace: rcOpts.trace,
+        templateOpts: templateOptionsFrom(rcEff),
+        rubricOpts: rubricOptionsFrom(rcEff),
       })
       const markdown = renderPreflight(out, loaded.source || '(inline)')
       let path = ''
@@ -4369,11 +4513,178 @@ function preflightTool(config, ctx) {
           const target = `.dsh-paper-polish/preflight-${stamp}.md`
           const written = await writeText(join(where.cwd, target), markdown)
           if (written.ok) path = target
-          else return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', markdown, path: '', error: `报告写入失败：${written.error}` }
+          else return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', markdown, path: '', error: `报告写入失败：${written.error}`, ...configReceipt(rc) }
         }
       }
-      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', ...(args?.markdown === false ? {} : { markdown }), path, error: '' }
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', ...(args?.markdown === false ? {} : { markdown }), path, error: '', ...configReceipt(rc) }
     },
+  }
+}
+
+/**
+ * The receipt a detector returns when a project config was found: which file was
+ * read, what was ignored, and every non-fatal warning. Kept in one place so the
+ * single tools and the one-pass report answer "where did this threshold come from"
+ * with the same shape.
+ * @param {{ found: boolean, path: string, warnings: object[], ignoredKeys: string[] }} rc - output of {@link projectConfig}.
+ * @returns {object} receipt fields, or an empty object when no config exists.
+ */
+function configReceipt(rc) {
+  return rc?.found ? { configPath: rc.path, configWarnings: rc.warnings ?? [], ignoredKeys: rc.ignoredKeys ?? [] } : {}
+}
+
+/**
+ * One vocabulary slot from the effective project config, in the `{ extend, replace }`
+ * shape the detectors accept. Returns `undefined` when the project never set it,
+ * so the detector's built-in list (and default behaviour) stays untouched.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @param {string} slot - a key of VOCAB_SLOTS.
+ * @returns {{ extend: string[], replace: string[]|null }|undefined} resolved slot or undefined.
+ */
+function rcWordList(eff, slot) {
+  const entry = eff?.words?.[slot]
+  if (!entry || typeof entry !== 'object') return undefined
+  return {
+    extend: Array.isArray(entry.extend) ? entry.extend : [],
+    replace: Array.isArray(entry.replace) ? entry.replace : null,
+  }
+}
+
+/**
+ * The `detect.*` off-switches that are actually present, or undefined when the
+ * project said nothing about them. Passed verbatim to lint / gpt / humanize /
+ * english so a disabled family contributes no hits anywhere.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {object|undefined} boolean switches.
+ */
+function rcDetect(eff) {
+  const detect = eff?.detect
+  return detect && typeof detect === 'object' && Object.keys(detect).length > 0 ? detect : undefined
+}
+
+/**
+ * Resolve the project vocabulary into each detector's option shape.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {{ lim: object, trace: object, humanize: object, gpt: object, english: object }} options for lintText, traceScore, assess/prescribe/deai, gptSignature and assessEnglish. Empty objects mean "built-in defaults".
+ */
+function rcDetectorOptions(eff) {
+  const detect = rcDetect(eff)
+  const cliches = rcWordList(eff, 'cliches')
+  const buzzwords = rcWordList(eff, 'buzzwords')
+  const allow = rcWordList(eff, 'acronymsAllow')
+  const deny = rcWordList(eff, 'acronymsDeny')
+  const allowList = allow ? (allow.replace ?? allow.extend) : undefined
+  const denyList = deny ? (deny.replace ?? deny.extend) : undefined
+  const threshold = pickLimit(eff, 'threshold', 6)
+  return {
+    lint: {
+      ...(rcWordList(eff, 'hedges') ? { hedges: rcWordList(eff, 'hedges') } : {}),
+      ...(detect ? { detect } : {}),
+    },
+    trace: {
+      threshold,
+      ...(buzzwords ? { buzzwords } : {}),
+    },
+    humanize: {
+      threshold,
+      ...(cliches ? { cliches } : {}),
+      ...(buzzwords ? { buzzwords } : {}),
+      ...(detect ? { detect } : {}),
+    },
+    gpt: detect ? { detect } : {},
+    english: {
+      ...(detect ? { detect } : {}),
+      ...(allow || deny ? {
+        acronyms: {
+          ...(allowList ? { allow: allowList } : {}),
+          ...(allow && allow.replace === null ? { keepDefaultAllow: true } : {}),
+          ...(allow && allow.replace !== null ? { keepDefaultAllow: false } : {}),
+          ...(denyList ? { deny: denyList } : {}),
+        },
+      } : {}),
+    },
+  }
+}
+
+/**
+ * `.polishrc` limits for the structural probes (`polish_template`, `polish_rubric`,
+ * `polish_caption`, `polish_bib`) and the scan word lists. Each helper returns only
+ * the keys the project actually set, so an unconfigured workspace leaves the
+ * library defaults untouched and no tool receives `undefined` fields.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {object} option fragment for the library call.
+ */
+function templateOptionsFrom(eff) {
+  const out = {}
+  const value = eff?.limits?.minSectionWords
+  if (Number.isFinite(value)) out.minSectionWords = value
+  const require = eff?.sections?.require
+  if (require && typeof require === 'object' && Object.keys(require).length > 0) out.require = { ...require }
+  const tolerateEmpty = eff?.sections?.tolerateEmpty
+  if (tolerateEmpty && typeof tolerateEmpty === 'object' && Object.keys(tolerateEmpty).length > 0) out.tolerateEmpty = { ...tolerateEmpty }
+  return out
+}
+
+/**
+ * The project glossary: stored table layered with `.polishrc` `glossary` entries.
+ * Project entries are read-only defaults; an entry already in the stored table
+ * (same id / zh / en / form) is never overwritten.
+ * @param {object} doc - active glossary document (already materialised to a branch).
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @returns {object} glossary document with project entries appended.
+ */
+function withRcGlossary(doc, eff) {
+  const entries = eff?.glossary
+  return Array.isArray(entries) && entries.length > 0 ? withProjectEntries(doc, entries) : doc
+}
+function rubricOptionsFrom(eff) {
+  const value = eff?.limits?.minWordsAbstract
+  return Number.isFinite(value) ? { minWordsAbstract: value } : {}
+}
+function captionOptionsFrom(eff) {
+  const maxWords = eff?.limits?.maxWords
+  const minOverlap = eff?.limits?.minOverlap
+  return {
+    ...(Number.isFinite(maxWords) ? { maxWords } : {}),
+    ...(Number.isFinite(minOverlap) ? { minOverlap } : {}),
+    ...(eff?.language === 'zh' || eff?.language === 'en' ? { lang: eff.language } : {}),
+  }
+}
+function scanWordsFrom(eff) {
+  const cliches = rcWordList(eff, 'cliches')
+  const buzzwords = rcWordList(eff, 'buzzwords')
+  return {
+    ...(cliches ? { cliches } : {}),
+    ...(buzzwords ? { buzzwords } : {}),
+  }
+}
+
+/**
+ * Translate the effective project configuration into `lintText` options. Explicit
+ * call arguments win over `.polishrc`. `polish_lint` and `polish_report` share
+ * this function so the single-tool verdict and the report's lint probe cannot
+ * drift apart on the same manuscript.
+ * @param {object} eff - `merged.effective` from projectConfig.
+ * @param {object} [args] - explicit call arguments.
+ * @returns {object} options for `lintText`.
+ */
+function lintOptionsFrom(eff, args = {}) {
+  const strongWords = eff?.words?.strongClaims
+  return {
+    gptLimit: args?.gptLimit ?? pickLimit(eff, 'gptLimit', 45),
+    shortSectionWords: Number.isFinite(Number(args?.shortSectionWords)) && Number(args.shortSectionWords) > 0
+      ? Math.floor(Number(args.shortSectionWords))
+      : pickLimit(eff, 'shortSectionWords', 100),
+    hedgingLimit: Number.isFinite(Number(args?.hedgingLimit))
+      ? Math.max(0, Math.floor(Number(args.hedgingLimit)))
+      : pickLimit(eff, 'hedgingLimit', 2),
+    ...(Number.isFinite(Number(args?.passiveLimit))
+      ? { passiveLimit: Number(args.passiveLimit) }
+      : (eff?.limits?.passiveLimit !== undefined ? { passiveLimit: eff.limits.passiveLimit } : {})),
+    ...(strongWords?.replace?.length
+      ? { strongWords: strongWords.replace }
+      : (strongWords?.extend?.length ? { extraStrong: strongWords.extend } : {})),
+    ...rcDetectorOptions(eff).lint,
   }
 }
 
@@ -4449,6 +4760,7 @@ function reportTool(config, ctx) {
           markdown: { type: 'string' },
           path: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, v) => {
@@ -4473,6 +4785,12 @@ function reportTool(config, ctx) {
       const format = loaded.format ?? 'tex'
       const rc = await projectConfig(ctx, exec)
       const eff = rc.merged?.effective ?? {}
+      // Resolve the same effective limits the standalone detectors use, so
+      // polish_report(src) and polish_lint / polish_scan / polish_trace agree on
+      // one manuscript instead of silently measuring different rulebooks.
+      const scanBase = withPreset(config, typeof eff.preset === 'string' && eff.preset !== '' ? eff.preset : undefined)
+      const lintOverrides = lintOptionsFrom(eff, {})
+      const rcOpts = rcDetectorOptions(eff)
       const discourseLimits = {
         ...(Number.isFinite(eff.limits?.closerShare) ? { closerShare: eff.limits.closerShare } : {}),
         ...(Number.isFinite(eff.limits?.transitionShare) ? { transitionShare: eff.limits.transitionShare } : {}),
@@ -4504,6 +4822,19 @@ function reportTool(config, ctx) {
         checks: Array.isArray(args?.checks) ? args.checks.filter(x => typeof x === 'string') : undefined,
         limit: args?.limit ?? 400,
         extras,
+        lint: lintOverrides,
+        trace: rcOpts.trace,
+        humanize: rcOpts.humanize,
+        gpt: rcOpts.gpt,
+        english: rcOpts.english,
+        scan: {
+          maxWords: pickLimit(eff, 'maxSentenceWords', scanBase.maxSentenceWords),
+          maxChars: pickLimit(eff, 'maxSentenceChars', scanBase.maxSentenceChars),
+          ...scanWordsFrom(eff),
+        },
+        templateOpts: templateOptionsFrom(eff),
+        captionOpts: captionOptionsFrom(eff),
+        rubricOpts: rubricOptionsFrom(eff),
       })
       const markdown = renderSummaryReport(out, loaded.source || '(inline)')
       let path = ''
@@ -4514,10 +4845,10 @@ function reportTool(config, ctx) {
           const target = `.dsh-paper-polish/report-${stamp}.md`
           const written = await writeText(join(where.cwd, target), markdown)
           if (written.ok) path = target
-          else return { ...out, source: loaded.source || '(inline)', format, markdown, path: '', error: `报告写入失败：${written.error}` }
+          else return { ...out, source: loaded.source || '(inline)', format, markdown, path: '', error: `报告写入失败：${written.error}`, ...configReceipt(rc) }
         }
       }
-      return { ...out, source: loaded.source || '(inline)', format, ...(args?.markdown === false ? {} : { markdown }), path, error: '' }
+      return { ...out, source: loaded.source || '(inline)', format, ...(args?.markdown === false ? {} : { markdown }), path, error: '', ...configReceipt(rc) }
     },
   }
 }
@@ -4554,6 +4885,7 @@ function discourseTool(config, ctx) {
           source: { type: 'string' },
           format: { type: 'string' },
           error: { type: 'string' },
+          ...RC_RECEIPT_PROPS,
         },
       },
       render: (_args, v) => {
@@ -4590,7 +4922,7 @@ function discourseTool(config, ctx) {
           ...(positiveNumber(args?.minParagraphs) ? { minParagraphs: args.minParagraphs } : {}),
         },
       })
-      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', error: '' }
+      return { ...out, source: loaded.source || '(inline)', format: loaded.format ?? 'tex', error: '', ...configReceipt(rc) }
     },
   }
 }

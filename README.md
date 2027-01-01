@@ -301,10 +301,18 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 {
   "preset": "ieee",                       // 选一个内置 venue preset
   "project": "催化动力学副稿",
-  "limits": {                            // 全部必须是有限正数，否则忽略并给出 warning
+  "limits": {                            // 全部必须是有限正数（limits.window 例外：0 = 只看同一句），否则忽略并给出 warning
     "maxSentenceWords": 22,              // polish_scan / polish_humanize 的长句阈值
     "passiveLimit": 0.2,                 // polish_lint 的英文被动占比上限
-    "shortSectionWords": 120,            // polish_lint 的「章节正文过短」阈值
+    "shortSectionWords": 120,            // polish_lint 的「章节正文过短」阈值（默认 100，仅 tex 格式）
+    "minSectionWords": 20,               // polish_template 的 empty_section 阈值（默认 20）
+    "minWordsAbstract": 150,             // polish_rubric 的摘要字数下限（覆盖 profile 自带值）
+    "maxWords": 80,                      // polish_caption 的图/表统一词数上限（取代 80/60 house cap）
+    "minOverlap": 0.12,                  // polish_caption action=echo 的题注↔正文术语重合阈值
+    "minSentenceTopics": 5,              // polish_bib action=context 的最少主题词数（下限 3）
+    "pileUp": 6,                         // polish_bib action=density 的单段引用键上限（下限 2）
+    "minWords": 120,                     // polish_bib action=density 的零引用章节最少词数（下限 20）
+    "window": 1,                         // polish_bib action=claims 的引用窗口（0 = 引用须与主张同句）
     "rhythmCv": 0.25,                    // polish_discourse 的节奏均匀度阈值
     "closerShare": 0.4,                  // polish_discourse 的收尾同构占比
     "hedgingLimit": 1                    // polish_lint 允许几条无证据 hedge
@@ -312,6 +320,8 @@ guard: pass retention=0.67 · numbers 4 · entities 3
   "words": {
     "strongClaims": { "extend": ["guaranteed", "必然"] },   // 计入「无数据强断词」
     "buzzwords": { "replace": ["seamless", "robust"] },     // 覆盖内置模型腔词表
+    "cliches": { "extend": ["a testament to"] },           // 追加套话词（replace 则替换内置词典）
+    "hedges": { "extend": ["plausibly"] },                 // 项目限定词：强断词附近出现即视为已限定
     "acronyms": { "allow": ["XRD", "SEM"], "deny": ["KPI"] },
     "forbidden": ["赋能"]
   },
@@ -324,7 +334,35 @@ guard: pass retention=0.67 · numbers 4 · entities 3
 - **优先级**：内置默认 < venue preset < `.polishrc` < 工作区 `guard-rules.json` < 单次调用参数。返回体会带 `configPath` / `configWarnings` / `ignoredKeys`，所以「这个阈值是谁定的」永远可回答。
 - **与守卫规则的分工**：`.polishrc` 管「检测器认为什么算问题」，`polish_guard` 管「改写绝对不许碰什么」（受保护短语、禁用词、保留率下限、公式隔离）。两边的 `forbidden` 会**合并去重**而不是互相覆盖，并在 warnings 里说明。
 - `extend` 与 `replace` 同时给出时按 `replace` 为准并报告冲突；非法阈值只忽略该键并 warning，不会让整份配置失效。
-- 目前深度接入的探针：`polish_lint`（`passiveLimit` / `hedgingLimit` / 强断词表）、`polish_discourse`（全部阈值）、`polish_report`（把配置透传给段落探针）。其余探针仍用内置值，属下一版待接。
+- 目前深度接入的探针（v1.46）：
+  - `polish_scan`：`preset`、`limits.maxSentenceWords` / `maxSentenceChars`、`words.cliches` / `words.buzzwords`（见下）；单次调用参数优先。
+  - `polish_trace` 与 `polish_humanize`：`limits.threshold`（每句风险阈值，默认 6）；`humanize` 的 `assess` / `prescribe` / `deai` / `rewrite` 内部评估全部使用同一阈值。
+  - `polish_lint`：`limits.passiveLimit` / `hedgingLimit` / `gptLimit` / `shortSectionWords` 与 `words.strongClaims`（extend/replace）。`shortSectionWords` 默认 100，仅 `format=tex` 的结构检查生效，且仍受 `detect.texTidote` / `detect.shortSections` 开关控制。
+  - `polish_template`：`limits.minSectionWords`（`empty_section` 阈值，默认 20；单次参数 `minSectionWords` 优先）。**v1.46 顺带修活这条规则**：此前匹配槽位未保存 `words`，`hit.words < 20` 恒为 false，短节从不报出；现在 0 字报 high、非空但低于阈值报 low，detail 写出生效阈值。
+  - `polish_rubric`：`limits.minWordsAbstract` 覆写所选 profile 的摘要字数下限（cumcm 150 / mcm 180 / generic 120），只动 `abstract` 块；单次参数 `minWordsAbstract` 优先，`checks` 文案写出生效下限。
+  - `polish_caption`：`limits.maxWords`（图/表统一上限，取代 80/60，`lint` 与 `draft` 提示词的 `Length cap` 用同一个数）与 `limits.minOverlap`（`action=echo` 术语重合阈值，>1 按 1 并 warning）；单次参数 `maxWords` / `minOverlap` 优先。
+  - `polish_bib`：`limits.minSentenceTopics`（context，默认 5、下限 3）、`limits.pileUp`（density，默认 6、下限 2）、`limits.minWords`（density，默认 120、下限 20）、`limits.window`（claims，默认 1；**0 合法**，表示只看同一句）；各 action 的单次参数逐项优先。
+  - `polish_discourse`：全部跨段阈值（closerShare / transitionShare / openerShare / rhythmCv / loopOverlap / minParagraphs）。
+  - `polish_report`：单次总体检与上述单工具共用同一份解析结果（lint / trace / humanize / gpt / english / scan / discourse 透传；template / caption / rubric 探针经 `templateOpts` / `captionOpts` / `rubricOpts` 拿到 minSectionWords / minOverlap / minWordsAbstract），同一稿件上的分数与发现数一致；`scan` 沿用 preset / host 的句长默认。
+  - `polish_preflight` 的 lint / template / rubric 门、`polish_audit` 与面板审计看板（template / rubric / lint）、`polish_pipeline(write=true)` 的成稿交付门（lint + preflight）都读同一份 rc。
+  - 找到 `.polishrc.json` 时，以上工具（含 `polish_gpt`、`polish_english`、`polish_caption`、`polish_template`、`polish_rubric`、`polish_bib`、`polish_preflight`）都返回 `configPath` / `configWarnings` / `ignoredKeys` 回执（含错误分支）；没有配置文件时不返回这些字段。
+- **词汇槽位（v1.45 起；全部按字面词匹配，不把项目词表当正则）**：
+  - `words.buzzwords` → `polish_trace` 与 `polish_humanize` 的内嵌 trace：`extend` 追加项目词（权重 2，ASCII 词边界，`AI` 不会命中 `rain`），`replace` 用项目词表**替换**内置模型腔词法表。**v1.46 起同时喂 `polish_scan` 的 `cliche_en` / `cliche_zh`**（与 `words.cliches` 共用同一张表，见下）。
+  - `words.cliches` → `polish_humanize` 的套话词典：`extend` 追加检测（计入 `features.cliches.hits/top` 与人味扣分；没有替换目标的词不会被 `deai` 自动删），`replace` 替换内置 cliche/nominalization 词典——此时内置词不再扣分，`deai` 也停用内置词典替换式改写（`FILLERS` 与 GPT 结构修复不受影响）。
+    **v1.46 起同时喂 `polish_scan`**：`extend`（或数组）把项目词按字面追加到 `cliche_en` / `cliche_zh`（ASCII 首尾加 `\b`，元字符转义，含 CJK 的词进中文表，其余进英文表；命中的 issue `note` 写「项目词表（.polishrc）」）；`replace` 用项目词表**替换**内置 `EN_CLICHE` / `ZH_CLICHE`；两个槽位都给 `replace` 时 `cliches.replace` 优先，另一槽位的 `extend` 仍追加。scan 只接管这两个族，`nominalization_*` / `colloquial_*` / `hedge_*` / `vague_*` 与格式/变体/数字规则保持内置。
+  - `words.hedges` → `polish_lint`：项目配置了限定词表后，强断词左右 ±24 字符窗口内出现任一限定词（整词匹配）即视为已限定，不计入 `hedge_no_data`；未配置时行为与旧版完全一致。
+  - `words.acronyms.allow / deny` → `polish_english`：`allow` 的 `extend` 追加到内置豁免表、`replace` 只用项目白名单；`deny` 强制首次展开（优先于白名单与内置豁免，已就地给出全称的仍不报）。
+- **`detect.*` 开关（v1.45，真正关闭规则族，而非只出现在回执里）**：
+  - `gptMarketing` / `gptAcademic` / `gptChat`：在 `gptSignature` 层过滤对应族——命中数、分数、`smoking`、`academic.cluster` 都归零；`polish_gpt` 的 detect/prescribe、`polish_lint` 的 GPT 句式门、`polish_humanize` 的内嵌 GPT 分、`polish_report` 的 gpt 探针全部生效。中文 `zh` 族与段落级模板探针独立，不受这三键控制。
+  - `texTidote`：关闭 `polish_lint` 的整组 TeXtidote 结构检查（标题大小写/句末标点、题注句点、`\cite` 间距、硬编码图表号、堆叠标题、层级跳级、单子节、短章节、绝对路径、硬分页）；`absPaths` / `hardPaging` / `shortSections` / `loneSubsection` 可在结构组开启时单独关闭对应规则。
+  - `fullwidth` / `uncomparables` / `redundantAcronyms` / `passiveDensity`：分别关闭 `fullwidth_in_latin`、`uncomparable`、`redundant_acronym`、`passive_density`；被关闭的规则不发 finding，也不计入 `stats.styleIssues`（原始测量值如 `passiveRatio` 仍如实报告）。
+  - `sentenceRhythm` / `nominalisation`：分别关闭 `polish_english` 的 `length_uniform` 与 `nominalisation` 建议；关闭后测量值（如 `nominalisationPer100`）仍保留，只是不再产出 hotspot。
+- **接入面收口（v1.46）**：`LIMIT_KEYS` 里的每个阈值现在都有消费者。已知边界：`maxWords` 是图/表统一上限，不按 kind 分开；`polish_report` 的 caption 探针只跑 echo，因此只消费 `minOverlap`；`polish_scan` 的项目词表沿用中英分流（`latinHeavy` 只看英文表、`cjkHeavy` 只看中文表），英文项目词写在纯中文长句里时与内置英文词表一样不检。
+- **结构、术语、语言三个字段（v1.47 起真正生效）**：
+  - `sections.require` / `sections.tolerateEmpty` → `polish_template`（并经 `templateOptionsFrom` 贯通 `polish_report` 的 template 探针、`polish_preflight` 的 template 门、`polish_audit` / 面板看板、`polish_pipeline(write=true)` 的交付门）。`require: { slotKey: true|false }` 把模板已有槽位提升为必填或降级为可选；未知名称且为 `true` 时追加一个按字面匹配（元字符已转义）的新必填槽位，项目追加的槽位不参与顺序比较以免误报。`tolerateEmpty` 接受 `{ slotKey: true }` 或字符串数组，命中的槽位即使低于 `minSectionWords` 也不报 `empty_section`（按 key 或标题、大小写不敏感）。journal 模板新增可选槽位 `acknowledgements`（匹配「致谢 / acknowledg」）。调用级参数 `requireSections`（对象，按键合并覆盖 rc）与 `tolerateEmpty`（字符串数组，整体覆盖 rc）。
+  - `glossary` → 项目术语只读覆盖层：条目形状与 `polish_glossary action=add` 相同（`zh/en/form/variants/note`），叠加在已存术语表与分支视图之上；同 id/zh/en/form 时**已存表优先**（仍可用 `polish_glossary(action=add)` 改写）。`polish_glossary` 的只读动作（show/extract/conflicts/audit/audit-abbrev）读叠加后的表；add/remove/branch-* 只读写已存表，项目条目永不写进 `.dsh-paper-polish/glossary.json`。同一覆盖层也进入 `polish_rewrite` 的术语硬约束、`polish_translate` 的注入与译后审计、`polish_pipeline`（`projectGlossary` 透传；项目术语之间的冲突在花 token 前返回 `blocked-conflict`）、`polish_queue` 入队快照（重试沿用）以及 `polish_audit` / 面板看板的术语计数与违反数。`polish_glossary` 新增 `configPath` / `configWarnings` / `ignoredKeys` 回执。
+  - `language: "zh" | "en"` → 默认输出语言：`polish_rewrite` / `polish_pipeline` / `polish_queue enqueue` 省略 `target` 时、`polish_caption(action=draft)` 省略 `lang` 时取它；显式参数（含 `target: 'auto'`）一律优先。`polish_rewrite` 在无可用路由时也回填生效的 `target`。
+  - 解析更稳：`sections` / `require` / `tolerateEmpty` 形状不对或值非布尔时给出 `configWarnings` 并忽略该项。
 
 ## 误报回归语料库与属性测试（v1.28）
 
@@ -610,7 +648,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 
 ## 开发验证
 
-一条命令跑全套：`npm test` → **30/30 套件、1523 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
+一条命令跑全套：`npm test` → **38/38 套件、1859 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
 
 - `node test/selftest.mjs` → 17 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；缩写词边界与小数安全切分；英文改写提示词注入段落/章节契约与时态/衔接规则，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 28 passed（挂载 **34 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
@@ -633,6 +671,12 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/discourse.mjs` → 29 passed（跨段落：8 段同收尾 + 全段 `However` 起头必须命中 closer/transition/tail-hedge 且非 clean、真人手写的 8 段长短错落文本必须零命中（防误报主证据）、2 段输入不得产出 high 且必须声明样本不足、公式密集段不被骨架污染、相邻近义段命中 loop 而普通相邻段不误报、阈值可被 `.polishrc` 收紧、JSON 无损）
 - `node test/figmatch.mjs` → 57 passed（图表数字：91.4% 与 0.914 视为一致、40% vs 35% 判 drift 且 risk、0.4 倍 vs 40% 判 ambiguity 而不算冲突、单位不同族判 unit、正文称降而表内升判 direction、正文有数而图表无数判 absent、引用不存在的表判 dangling、多对多只报 unmatched 且不计冲突、**量纲分桶后可在多个数中间各自配对**（40% 配 35%、0.4 倍 配 0.6 倍，绝不拿 40% 去配 120 epochs）、**同一句里两对同量纲配对都报 drift 且 `compared=2`（旧实现只核第一对）**、1 对 1 但量纲不同时 unmatched 的消息如实说「量纲不同」而不是谎称「各有多个数字」、`\cite{smith2020}` 与 2020 不被当成被引数值、`$x^2+5x=10$` 内数字不参与配对、91.4 与 91.40 不算冲突、`\%` 转义百分号正确识别、60 行大表每图表截断 3 条、Markdown 表可采集、空输入与无图表稿不炸；`Fig. 2`/`Tab. 2` 缩写可识别并按文档顺序解析到第 N 张图/表、`Table 2` 配非数字标签不再误报 dangling、定位数字不被当测量值、超范围的编号仍报 dangling）
 - `node test/voice-store.mjs` → 37 passed（画像持久化：首次运行报「无文件但结构可用」、多份样本按句数加权合并且二次采样是增量加权、`replace` 才丢弃历史、短文被跳过、`recordDecision` 对同一 `patchId` 幂等且丢弃零改动、缺 id 报错、反复否决的类别生成「不要再做这类改动」、反复采纳的类别生成「可批量处理」、样本不足时置信必须为 low 且不得硬编偏好、损坏 JSON 先备份 `.corrupt-*` 再重建且不静默覆盖、reset 后可继续写、数值叶全为有限数）
+- `node test/rc-wiring.mjs` → 23 passed（项目配置贯通：真实工作区 `.polishrc.json` 驱动 polish_scan 的中英文句长阈值、polish_trace / polish_humanize 的 threshold、polish_lint 的 hedgingLimit；显式调用参数与 preset 覆盖 rc；receipt 回执含 configPath / configWarnings / ignoredKeys；polish_report 的 lint / trace 探针发现数与单工具一致，scan 探针不再因 note 字段被丢弃）
+- `node test/rc-vocab-detect.mjs` → 57 passed（v1.45 词表槽位与开关：buzzwords 的 extend/replace 与词边界、cliches 的 extend/replace 及 deai 是否停用内置词典改写、hedges 让强断词在限定词窗口内免报、acronyms.allow/deny 的白名单与强制展开、gptMarketing/gptAcademic/gptChat 关闭后族分与 cluster/smoking 归零、texTidote 与 absPaths/hardPaging/shortSections/loneSubsection 的选择性开关、fullwidth/uncomparables/redundantAcronyms/passiveDensity、english 的 sentenceRhythm/nominalisation；polish_gpt/polish_english/polish_report/polish_preflight 均回执 configPath，且 report/preflight 的 lint/trace/gpt/english 结果与单工具一致）
+- `node test/rc-tools.mjs` → 69 passed（v1.46 阈值与词表收口：库层覆盖 lint 的 shortSectionWords、captionPrompt 的 maxWords 覆盖、template 的 minSectionWords 与 `empty_section` 真正触发、rubric 的 minWordsAbstract、scan 的 extend/replace/字面匹配/ASCII 词边界/CJK 分流/双 replace 优先级/JSON 无损；真实挂载层用 `.polishrc.json` 驱动 polish_lint / polish_template / polish_rubric / polish_caption（lint + draft prompt + echo）/ polish_bib（context / density / claims）/ polish_scan，逐项验证 rc 生效、单次参数覆盖、回执字段；核对 polish_report 的 lint/template/rubric/caption/scan 探针、polish_preflight 的 lint/template/rubric 门、polish_audit 的 rubric 分数与 lint verdict 与单工具一致；`minOverlap > 1` clamp + warning）
+- `node test/perf-parity.mjs` → 41 passed（v1.48–v1.51 性能重构的行为等价守卫：`assess` 带/不带 precomputed trace/gpt 输出逐字段一致、只给一项时一致、空对象与 null 回落；report 的 humanize 探针与独立 assess 同分同判；trace/humanize 阈值不一致时不复用；只跑 `checks:['humanize']` 时不会拿别处的 trace 抄近路；lineIndex 缓存重复调用一致、不同字符串不串、空输入安全；counts 的拉丁词/CJK 计数与 splitSentences 的文本、偏移、tiny-fragment 折叠不变；lint/trace/gpt 重复运行逐字节一致、中英混排语言判定仍为 mixed、trace 风险跨次稳定；splitProseSentences 的小数/缩写/软换行/空行分节/CJK 终止符/连续标点串与偏移回切、syllables 启发式计数冻结；inspectMath/assessEnglish/auditRubric 重复运行逐字节一致、inspectMath 重复符号保留首次出现行号与完整计数、assessEnglish 句段计数、auditRubric 评分块非空且 JSON 无损）
+- `node test/schema-contract.mjs` → 39 passed（v1.51.1 工具输出契约守卫：全部 34+ 工具均声明 `output.schema` 与 `output.render`；对 34 个工具跑 134 次真实 `execute` + `render`（TeX 正文 / 无标题英文段落 / 中文 Markdown / 空输入 / 各 action 分支，云端模型与文件写入全部隔离 stub），逐份用内置 JSON Schema 子集校验器比对 `output.schema`（含 `additionalProperties: false`、`required`、`enum`、`oneOf`、嵌套 items）且 `render` 输出非空；显式钉住 `polish_english` 未识别章节返回 `''` 且渲染显示「未识别章节」、`polish_caption` echo 结果带字符串 `note`）
+- `node test/rc-sections-glossary.mjs` → 53 passed（v1.47 结构与术语：库层覆盖 `sections.require` 的 promote / demote / 未知名称追加 / 字面转义与共享模板不变、`tolerateEmpty` 对象与数组形式、`withProjectEntries` 的追加/去重/不变性/冲突/auditText；真实挂载层用 `.polishrc.json` 驱动 `polish_template`（rc 生效 + `requireSections` 覆盖）、`polish_glossary`（show / audit / conflicts / add / remove / rc 条目永不落盘）、`polish_rewrite`（rc 术语注入计数 + `target` 默认与显式 `auto`）、`polish_pipeline`（项目术语冲突直接 blocked-conflict）、`polish_report` / `polish_preflight` / `polish_audit` 同源、`polish_caption` 默认语言与显式覆盖、非法 section 开关 warning）
 - `node test/rc.mjs` → 44 passed（`.polishrc`：行/块注释与尾逗号可解析、字符串里的 `//`（URL）不被误删、未知键进 ignoredKeys 且不致命、非法阈值只忽略该键并 warning、`passiveLimit>1` 视为占比并 clamp、extend 与 replace 同时给出时 replace 优先并报冲突、四层优先级各覆盖一次且 `sources`/`overridden` 可回答「谁定的」、guard-rules 的 forbidden 与 rc 的 forbidden 合并去重并声明、acronyms.allow/deny 分列、detect 只接受已知白名单布尔、vocabulary 三态 builtin/extended/replaced、向上发现与显式路径越界拒绝、空配置也产出完整形状）
 - `node test/panel2.mjs` → 27 passed（面板增强：引用支撑矩阵渲染带 a11y 标签与键盘可达、缺口行高亮、无数据时给引导而非空白、主张文本被 HTML 转义、按 kind 分组并给出整组否决/保留、数值变化被 `factwarn` 标记且 diff 里数字加底纹、跳过的行自成一组、dry-run 条显示采纳/跳过计数、画像卡显示样本数与置信、90 行分组窗口放宽到 80 而扁平变更仍限 12、`<details>` 标签闭合平衡）
 - `node test/stats.mjs` → 73 passed（统计报告体检：p 值前导零/APA 体例、`p = 0` 硬伤、P/p 混用、`p` 词边界（`subgroup = .05`、`group=2` 不误读）、LaTeX `\textit{p}` 照常检查、置信区间空格/方括号/连字符与 `95\% CI` 识别、`ciCount` 与 `ciTight`/`ciLoose` 计数、效应量 d/r 标签数值矛盾（中英文）、η² 记法混用、n/N 与 mean ± SD、检验统计量 `t(28) = 2.31`/`F(2, 45)`/`r(48)`/`χ²(1)` 自由度与等号空格、`χ2` 记法、多重比较校正；公式/代码/URL 屏蔽、`limit` 截断、JSON 无损）
