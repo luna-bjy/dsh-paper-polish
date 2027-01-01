@@ -117,8 +117,12 @@ ok('template: real template still resolves', checkTemplate('hello', { template: 
     get: () => undefined,
   }, {})
   ok('locale: both files are valid JSON with title and description', typeof zh.meta?.title === 'string' && typeof zh.meta?.description === 'string' && typeof en.meta?.title === 'string' && typeof en.meta?.description === 'string')
-  ok('locale: zh description states the current tool count', zh.meta.description.includes(`${tools.length} 个工具`) || zh.meta.description.includes('三十四个工具'), `tools=${tools.length}`)
-  ok('locale: en description states the current tool count', /thirty-four tools|34 tools/.test(en.meta.description), `tools=${tools.length}`)
+  // Accept either Arabic digits or the Chinese numeral for the current count so
+  // the assertion tracks tool growth while still catching a stale locale file.
+  const zhNum = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
+  const zhCount = tools.length <= 10 ? zhNum[tools.length] : (tools.length < 20 ? `十${zhNum[tools.length - 10]}` : `${zhNum[Math.floor(tools.length / 10)]}十${tools.length % 10 === 0 ? '' : zhNum[tools.length % 10]}`)
+  ok('locale: zh description states the current tool count', zh.meta.description.includes(`${tools.length} 个工具`) || zh.meta.description.includes(`${zhCount}个工具`), `tools=${tools.length} zhCount=${zhCount}`)
+  ok('locale: en description states the current tool count', en.meta.description.toLowerCase().includes(`${tools.length} tools`) || new RegExp(`thirty-five tools|${tools.length} tools`).test(en.meta.description), `tools=${tools.length}`)
   const missingZh = tools.filter(t => !zh.meta.description.includes(t.name)).map(t => t.name)
   const missingEn = tools.filter(t => !en.meta.description.includes(t.name)).map(t => t.name)
   ok('locale: zh description mentions every mounted tool', missingZh.length === 0, missingZh.join(','))

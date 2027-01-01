@@ -208,17 +208,17 @@ await record('polish_gpt detects, prescribes and repairs GPT structure losslessl
 })
 
 
-await record('mounts thirty-four tools, one section, one skill', () => {
+await record('mounts thirty-five tools, one section, one skill', () => {
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'polish_apply', 'polish_audit', 'polish_bib', 'polish_cache', 'polish_caption', 'polish_check', 'polish_diff',
     'polish_discourse', 'polish_english', 'polish_figmatch', 'polish_glossary', 'polish_gpt', 'polish_grammar',
     'polish_guard', 'polish_humanize', 'polish_lint', 'polish_math', 'polish_models', 'polish_pipeline',
     'polish_preflight', 'polish_queue', 'polish_refs', 'polish_report', 'polish_review', 'polish_rewrite',
     'polish_rubric', 'polish_scan', 'polish_stats', 'polish_template', 'polish_trace', 'polish_translate',
-    'polish_versions', 'polish_vocab', 'polish_voice',
+    'polish_verify', 'polish_versions', 'polish_vocab', 'polish_voice',
   ])
-  assert.equal(tools.length, 34)
-  assert.equal(new Set(tools.map(tool => tool.name)).size, 34, 'tool names must be unique')
+  assert.equal(tools.length, 35)
+  assert.equal(new Set(tools.map(tool => tool.name)).size, 35, 'tool names must be unique')
   assert.equal(new Set(tools.map(tool => tool.effect?.id).filter(Boolean)).size, 0, 'no tool may declare an effect id')
   assert.equal(sections.length, 1)
   assert.equal(sections[0].name, 'paper-polish:loop')

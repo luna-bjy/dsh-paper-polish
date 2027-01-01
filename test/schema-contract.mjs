@@ -143,6 +143,19 @@ const casesFor = (toolName) => {
     polish_apply: [{ action: 'plan', text: texSample }],
     polish_diff: [{ before: enPlain, after: enPlain + ' More.' }],
     polish_check: [{ before: enPlain, after: enPlain }],
+    polish_verify: [
+      { action: 'modules' },
+      { before: enPlain, after: enPlain + ' More detail is added here.', write: false },
+      { before: enPlain, after: enPlain + ' In the realm of modern AI, this plays a pivotal role.', strict: true, write: false },
+      { text: texSample, format: 'tex', write: false },
+      { text: zhSample, format: 'md', write: false },
+      { text: '', format: 'txt', write: false },
+      { before: enPlain, after: enPlain, checks: ['scan', 'lint', 'bogus'], write: false },
+      { before: 'We measured 95.2% on 500 samples.', after: 'We measured 88.1% on 300 samples.', format: 'txt', write: false, includeHtml: true },
+      { before: 'Only original text given, no revised.' },
+      { after: 'Revised text with a missing original.', beforeFile: 'does-not-exist.tex', write: false },
+      { before: enPlain, after: enPlain, format: 'txt' },
+    ],
     polish_caption_extra: [],
   }
   return specific[toolName] ?? common
