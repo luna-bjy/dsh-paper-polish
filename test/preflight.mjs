@@ -8,7 +8,6 @@
 
 import { runPreflight, renderPreflight, PREFLIGHT_CHECKS } from '../lib/preflight.js'
 import { lintText } from '../lib/lint.js'
-import { checkGrammar } from '../lib/grammar.js'
 
 let passed = 0
 let failed = 0

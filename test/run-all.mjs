@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
-const EXCLUDE = new Set(['run-all.mjs', 'demo.mjs', '_meas.mjs'])
+const EXCLUDE = new Set(['run-all.mjs', 'demo.mjs'])
 const DEFAULT_SEED = '1683702560'
 
 const randomMode = process.argv.includes('--random') || process.env.PPROP_RANDOM === '1'

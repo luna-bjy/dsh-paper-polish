@@ -7,7 +7,7 @@
  * that contract and guard the safe-edit planner against the masked-offset trap.
  */
 
-import { gptSignature, gptPrescribe, gptParagraphSignature, planSafeEdits, safeEditCount, deGpt, rewriteChanges, GPT_SYNTAX, GPT_SAFE_REDUNDANCIES, GPT_SAFE_FRAMERS, GPT_TELL_SUMMARY, GPT_TELL_IDS, GPT_CHAT, GPT_ACADEMIC, GPT_PARAGRAPH, GPT_ZH, GPT_ZH_IDS } from '../lib/gpt.js'
+import { gptSignature, gptPrescribe, gptParagraphSignature, planSafeEdits, safeEditCount, deGpt, rewriteChanges, GPT_SYNTAX, GPT_SAFE_REDUNDANCIES, GPT_SAFE_FRAMERS, GPT_TELL_SUMMARY, GPT_TELL_IDS, GPT_PARAGRAPH, GPT_ZH, GPT_ZH_IDS } from '../lib/gpt.js'
 import { readability } from '../lib/text.js'
 import { applyPatches, invertPatches, diffPatches, locatePatch } from '../lib/patch.js'
 

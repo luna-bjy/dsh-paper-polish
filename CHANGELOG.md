@@ -2,6 +2,28 @@
 
 本项目遵循语义化版本；`polish_*` 工具的返回体在 `output schema` 里声明，破坏性改动会在此明确标注。
 
+## 1.51.2 — 2027-01-01
+
+### 清理与加固 — 旁支开发前的代码卫生体检
+
+对全部源码跑了一遍静态卫生审计（模块依赖图、未使用 import、从未被外部引用的 export、模块级可变状态、原型链查表、写盘点、`console.*`、TODO），逐项清理并加固：
+
+- **删除纯死定义（全仓零引用）**：`lib/apply.js FORMAT_IDS`、`lib/cache.js limitsNow()`、`lib/grammar.js GRAMMAR_RULE_COUNT`、`lib/lint.js FULLWIDTH` 与 `LINT_FULLWIDTH`、`lib/rules.js EN_CONNECTIVES` / `ZH_CONNECTIVES` / `OPENER_LENGTH`、`lib/text.js flesch()`、`lib/trace.js TRACE_SYLLABLES`（连带去掉 trace.js 不再使用的 `syllables` import）、`lib/versions.js getUnitStates()`。
+- **收回多余 `export`**（只在定义文件内部使用、外部从未 import 的符号，避免被旁支误当公共 API）：`corpus.js` 四个常量、`formula.js FORMULA_ENVS`、`glossary.js GLOSSARY_RELATIVE / preferredForm`、`gpt.js GPT_SAFE_TELLS / GPT_CHANGE_TELLS / tellFor / EMDASH_RULE / GPT_ACADEMIC / GPT_CHAT`、`groups.js GROUP_DIMENSIONS`、`guard.js SOFT_REASONS`、`math.js meaningCore`、`presets.js PRESETS / resolvePreset`、`queue.js QUEUE_RELATIVE`、`rc.js DETECT_KEYS / stripComments`、`trace.js traceLexical`、`versions.js SNAPSHOTS_DIR / saveVersions / readSnapshot / countStates`。
+- **删除未使用 import**：`lib/revise.js` 的 `check`、`test/gpt.mjs` 的 `GPT_CHAT`/`GPT_ACADEMIC`、`test/preflight.mjs` 的 `checkGrammar`。
+- **删除停用的调试脚本**：`test/_meas.mjs`（一次性 gpt/humanize 数值测量稿），并从 `test/run-all.mjs` 的 `EXCLUDE` 去掉该条目。
+- **原型链键防误命**：外部字符串做白名单/查表时原来用 `obj[key] !== undefined`（`toString`、`constructor`、`__proto__` 会命中原型链）统一改为 `Object.hasOwn(obj, key)`——`presets.js`、`revise.js`（mode）、`rubric.js`（template）、`template.js`（template）、`vocab.js`（domain）、`state.js`（guard verdict / job kind）、`corpus.js`（严重度表 / 观察键）。实测修复前 `withPreset(cfg,'toString')` 返回 `{id:'toString'}` 且所有阈值丢失、`auditRubric(text,{template:'constructor'})` 直接异常；修复后都回退到默认（general / cumcm）。
+- **术语表分支名加固**：`glossary.js` 的 `branches` 改为 `Object.create(null)`，所有分支读写改 `Object.hasOwn`，`__proto__` / `constructor` 现在是合法的普通分支名，不再命中 `Object.prototype`，也不会污染原型。
+- **并发写盘加固**：`lib/store.js writeText` 临时名加随机后缀（原 `.tmp-<pid>` 同进程并发写会共享同一临时文件）、失败时清理残余临时文件；并新增按解析后目标路径的进程内 FIFO 写锁——同进程并发写同一文件时 Windows 的 rename 覆盖偶发 `EPERM`，robustness 测试连跑时实际抓到过一次写入失败，加锁后 10 轮全过且最后一个调用方胜出。
+- **locale 文案更新**：`locale/zh.json` / `locale/en.json` 的 `meta.description` 还是 22 工具时代的旧文案；更新为当前 34 个工具（补 `polish_lint` / `caption` / `bib` / `grammar` / `stats` / `preflight` / `report` / `discourse` / `figmatch` / `voice` / `english` / `gpt` 六维等）、加入 `.polishrc.json` 说明，并把「二十二个工具 / twenty-two tools」改为「三十四个 / thirty-four」。
+
+### 测试与文档
+
+- 新增 `test/robustness.mjs`（**33 条断言**）：preset/rubric/template/vocab 的原型键回退与正常值；glossary 的 `__proto__`/`constructor` 分支全链路（create/overwrite/duplicate/delete/materialise/branchRows/sync/write/push）及原型未污染；state 忽略未知 verdict/kind；8 路并发写同一路径全部成功、最终内容为最后一个写入者且无 `.tmp-*` 残留；拒绝把纯文本写入 `.docx`；两份 locale 均声明当前工具数并点名全部已挂载工具。
+- 全量 **39 套件 / 1892 条断言全绿**（38 套件 1859 断言 → 39 套件 1892 断言）。
+- README 新增「旁支开发指南」一节（新增工具/检测器/`.polishrc` 槽位的接入清单、契约测试门、卫生约定），测试数字同步到 39/1892；`package.json`、`安装说明.md` 同步到 1.51.2。
+- 审计中确认但未改动的设计项：`lib/state.js` 与 `lib/cache.js` 是进程内模块级单例（`state.workspace` 只是面板展示用的最近工作区线索，不参与计算）；`lib/cache.js` 的 key 由 provider/model/参数/system/user 全文哈希组成，术语表或守卫文本变化会自然产生新 key；`index.js` 的面板 `reportCache` 按 `cwd` 命中、45 秒 TTL 属有意的派生缓存。
+
 ## 1.51.1 — 2027-01-01
 
 ### 修复 — 两处工具输出 schema 与真实返回值不一致（线上真机调用暴露）

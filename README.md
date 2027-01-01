@@ -646,9 +646,50 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 `test/english.mjs` 扩到 33 断言（含误报防护：一致过去时、图表现在时、已过渡段落均放行），`test/selftest.mjs` 钉住新契约。全量 16 套件 **702 断言全绿**。
 
 
+## 旁支开发指南（v1.51.2）
+
+主干已做完一轮代码卫生体检（死导出/未用 import 清零、白名单查表改 `Object.hasOwn`、术语表分支表改 null 原型、写盘加同路径串行锁、locale 同步）。从这里开分支加功能时按下面清单走，能少踩旧坑。
+
+### 模块边界
+
+| 位置 | 职责 | 约定 |
+|---|---|---|
+| `index.js` | 工具定义（`name` / `description` / `parameters` / `output.schema` / `output.render` / `execute`）、`resolveConfig`、`apply(ctx, config)` | 只做参数解析、调用 `lib/*`、组装返回体；所有注册走 `ctx.effect(...)` 保证卸载；不写业务启发式 |
+| `lib/*.js` | 纯分析内核（多数无 I/O） | 只用 `node:` 内置模块与同仓 ESM（零第三方依赖）；写盘/读盘只经 `lib/store.js`（原子写、拒写 `.docx`、同路径串行）；对外导出只保留真正被其他模块或测试 import 的符号 |
+| `client.js` | 插件详情页客户端脚本（面板） | 由 `webServer` 路由提供；不改用户文件 |
+| `locale/zh.json` / `locale/en.json` | 市场/详情页文案 | 加工具后必须更新 `meta.description`（`test/robustness.mjs` 会检查每个挂载工具名都出现，且写明当前工具数） |
+| `corpus/*.json` | 误报/漏报回归语料 | `test/corpus.mjs` 逐条回放；修误报优先往这里加一条 `false-positive` 语料 |
+| `test/*.mjs` | 隔离进程测试套件（`run-all.mjs` 自动发现，`demo.mjs` 为例外） | 固定 seed `1683702560` 下可复现；不要依赖上一条测试的进程状态 |
+
+### 新增一个工具（`polish_xxx`）
+
+1. `lib/xxx.js` 写分析函数并只导出外部要用的 API。
+2. `index.js` 的 `xxxTool(cfg, ctx)`：`output.schema` 一律 `additionalProperties: false` 并**把每个分支实际返回的字段都声明进去**（成功分支、空输入分支、错误分支都要覆盖；`null` 要么归一成 `''`/省略，要么显式声明可空）；`output.render(args, value)` 不能抛错且对坏输入有兜底。
+3. 在 `apply()` 末尾按现有模式加一行：`ctx.effect(() => ctx.tools.register(withSanitize(xxxTool(cfg, ctx))), 'paper-polish: polish_xxx tool')`。
+4. 更新 `locale/zh.json` 与 `locale/en.json`（工具名清单 + 工具数）。
+5. 在 `test/schema-contract.mjs` 的 `casesFor` 里给新工具补代表性输入（它在所有工具上自动跑 `execute` → schema 校验 → `render` 非空；默认只有 4 条通用文本，分支多的工具应把 action 都列上）。
+6. 加/扩 `test/<name>.mjs`；需要真实挂载工具时参考 `test/robustness.mjs` 的假 `ctx`（`effect` 直接执行、`tools.register` 收集定义、`llm` 全部 stub，不联网、不写工作区）。
+7. 同步 `package.json` 的 `version`/`description`、本文件、`CHANGELOG.md`、`安装说明.md`。
+8. 本机换代码代际：`plugin_manager` `remove_bundle` → `install_bundle`（link 安装 `set_bundle false→true` 不一定重新 import 模块）。
+
+### 新增一个检测器（接进现有闭环）
+
+- 接入点：库函数 → `lib/report.js` 的探针表（`PROBES`/`checks` 列表与 `runReport`）→ `lib/preflight.js` 的 `PREFLIGHT_CHECKS` 与阻断策略（新检测器默认只警告，不随意加入阻断门）→ `lib/audit.js` 的汇总与看板 → `index.js` 对应工具的 `schema`、`render` 与 `report`/`preflight` 的 `output.schema`。
+- 阈值/开关从 `.polishrc` 读：`lib/rc.js` 的 schema、`rcDetectorOptions`、`templateOptionsFrom` 等归并函数；库层单一数据源，`report`/`preflight`/`audit`/单工具必须同源同值（`test/rc-tools.mjs`、`test/rc-vocab-detect.mjs` 有同源断言）。
+- 配置项同理：`resolveConfig` → `cordis.patch.yml` 示例 → `rcDetectorOptions`；别在 `index.js` 里另存一份常量。
+
+### 硬约定（旧坑汇总）
+
+- **字典查表**：外部字符串做白名单/键查表时不要写 `obj[key] !== undefined`（`constructor`、`toString`、`__proto__` 会命中原型链）；用 `Object.hasOwn(obj, key)` 或 `Map`。可变字典表需要接受任意键时用 `Object.create(null)`。
+- **正则**：模块级带 `g` 的正则不能直接 `.test()`（`lastIndex` 状态会跨调用污染）——要么每次新建、要么先重置 `lastIndex = 0`、要么用非 `g` 正则。
+- **状态**：`lib/state.js`（活动日志）与 `lib/cache.js`（结果缓存，key 为 provider/model/参数/system/user 的哈希）是进程内模块级单例；`index.js` 的 `reportCache` 按 `cwd` 键控、45s TTL。新增缓存必须有界、按调用/键隔离，不要把工作区内容写进全局状态。
+- **写盘**：一律 `lib/store.js` 的 `writeText`（`.tmp-<pid>-<rand>` + rename，同路径进程内 FIFO 串行，失败清理临时文件）；路径先用 `insideWorkspace(cwd, target)` 限制在工作区内；不要写 `.docx`/`.docm` 纯文本。
+- **测试**：全量 `npm test`（受限环境逐套件 `node test/<x>.mjs`）；至少保证 `schema-contract`、`robustness`、`perf-parity`、`corpus`、`property` 全绿；新增测试文件会被自动发现计入套件总数，记得同步文档中的数字。
+- **语言/编码**：仓库 Markdown、注释、提交信息用简体中文；代码标识符与日志原样；Windows PowerShell 写文件用 `-Encoding utf8NoBOM`。
+
 ## 开发验证
 
-一条命令跑全套：`npm test` → **38/38 套件、1859 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
+一条命令跑全套：`npm test` → **39/39 套件、1892 条断言全绿**（自动发现 `test/*.mjs`，逐个隔离进程运行、汇总断言；任一失败则退出码非零并定位到具体套件）。属性测试默认固定种子 `1683702560`，同一提交两次运行结果逐字一致；`npm run test:random` 用时钟种子做探索性 fuzz。CI（`.github/workflows/test.yml`）在 push/PR 上以固定种子跑 Node 22/24，每天凌晨用随机种子 + 四个 pinned 种子矩阵加跑属性测试。
 
 - `node test/selftest.mjs` → 17 passed（分句/屏蔽/扫描/守卫/词库/preset/fact sheet/并发工具；缩写词边界与小数安全切分；英文改写提示词注入段落/章节契约与时态/衔接规则，中文不注入，章节 move 按标题或 `section` 参数解析）
 - `node test/smoke.mjs` → 28 passed（挂载 **34 工具**、schema 落在 DSH 强制 JSON Schema 子集、**每个工具的返回值都按 output schema 逐字段校验类型**（数组字段给成数字、未声明字段、`undefined`/`NaN` 一律判失败——真机 `returned invalid output` 的坑不再靠运气）、每工具 execute+render 实跑、术语表持久化与分支作用域读写、LaTeX 段改写拒绝命令丢失、strict 守卫五道判定、快照与逐段看板回退往返、规则文件与审计看板两个 REST 写入（含坏体 400）、dashboard 的 report/rules/queue 字段与缓存清理端点（测量含 preflight 字段且复用 ≥5 项已测扫描）、**空闲轮询必须回放同一次测量**（`fromCache` + 相同 `generatedAt` + 数值 `nextRefreshMs`）；`polish_humanize` 四动作真实执行：残留套话时禁止判 human、deai 后数字与引文逐字保留、句首框架被剥、**词典批注绝不粘进正文**、无 llm 时 rewrite 回落本地、返回体 JSON 无损；`polish_gpt` 三动作真实执行：detect 命中 em-dash 与句式分、repair 拆结构后数字/引文逐字保留且 JSON 无损）
@@ -676,6 +717,7 @@ v1.25 的教练还只是“写完再体检”。这版让它进入写作回路�
 - `node test/rc-tools.mjs` → 69 passed（v1.46 阈值与词表收口：库层覆盖 lint 的 shortSectionWords、captionPrompt 的 maxWords 覆盖、template 的 minSectionWords 与 `empty_section` 真正触发、rubric 的 minWordsAbstract、scan 的 extend/replace/字面匹配/ASCII 词边界/CJK 分流/双 replace 优先级/JSON 无损；真实挂载层用 `.polishrc.json` 驱动 polish_lint / polish_template / polish_rubric / polish_caption（lint + draft prompt + echo）/ polish_bib（context / density / claims）/ polish_scan，逐项验证 rc 生效、单次参数覆盖、回执字段；核对 polish_report 的 lint/template/rubric/caption/scan 探针、polish_preflight 的 lint/template/rubric 门、polish_audit 的 rubric 分数与 lint verdict 与单工具一致；`minOverlap > 1` clamp + warning）
 - `node test/perf-parity.mjs` → 41 passed（v1.48–v1.51 性能重构的行为等价守卫：`assess` 带/不带 precomputed trace/gpt 输出逐字段一致、只给一项时一致、空对象与 null 回落；report 的 humanize 探针与独立 assess 同分同判；trace/humanize 阈值不一致时不复用；只跑 `checks:['humanize']` 时不会拿别处的 trace 抄近路；lineIndex 缓存重复调用一致、不同字符串不串、空输入安全；counts 的拉丁词/CJK 计数与 splitSentences 的文本、偏移、tiny-fragment 折叠不变；lint/trace/gpt 重复运行逐字节一致、中英混排语言判定仍为 mixed、trace 风险跨次稳定；splitProseSentences 的小数/缩写/软换行/空行分节/CJK 终止符/连续标点串与偏移回切、syllables 启发式计数冻结；inspectMath/assessEnglish/auditRubric 重复运行逐字节一致、inspectMath 重复符号保留首次出现行号与完整计数、assessEnglish 句段计数、auditRubric 评分块非空且 JSON 无损）
 - `node test/schema-contract.mjs` → 39 passed（v1.51.1 工具输出契约守卫：全部 34+ 工具均声明 `output.schema` 与 `output.render`；对 34 个工具跑 134 次真实 `execute` + `render`（TeX 正文 / 无标题英文段落 / 中文 Markdown / 空输入 / 各 action 分支，云端模型与文件写入全部隔离 stub），逐份用内置 JSON Schema 子集校验器比对 `output.schema`（含 `additionalProperties: false`、`required`、`enum`、`oneOf`、嵌套 items）且 `render` 输出非空；显式钉住 `polish_english` 未识别章节返回 `''` 且渲染显示「未识别章节」、`polish_caption` echo 结果带字符串 `note`）
+- `node test/robustness.mjs` → 33 passed（v1.51.2 健壮性与卫生守卫：preset/rubric/template/vocab 对 `constructor`/`toString`/`__proto__` 等继承键回退默认且正常值不变；glossary 的 `__proto__`/`constructor` 分支全链路（创建/重复/覆盖/删除/materialise/branchRows/sync/write/push）不污染 `Object.prototype` 且 `branches` 为 null 原型；state 忽略未知 verdict/kind；8 路并发 `writeText` 同路径全部成功、最终内容为最后一个写入者且无 `.tmp-*` 残留、拒绝把纯文本写入 `.docx`；两份 locale JSON 都声明当前工具数（三十四个/thirty-four）并点名全部已挂载工具——新增工具若忘更新 locale 这里会直接红）
 - `node test/rc-sections-glossary.mjs` → 53 passed（v1.47 结构与术语：库层覆盖 `sections.require` 的 promote / demote / 未知名称追加 / 字面转义与共享模板不变、`tolerateEmpty` 对象与数组形式、`withProjectEntries` 的追加/去重/不变性/冲突/auditText；真实挂载层用 `.polishrc.json` 驱动 `polish_template`（rc 生效 + `requireSections` 覆盖）、`polish_glossary`（show / audit / conflicts / add / remove / rc 条目永不落盘）、`polish_rewrite`（rc 术语注入计数 + `target` 默认与显式 `auto`）、`polish_pipeline`（项目术语冲突直接 blocked-conflict）、`polish_report` / `polish_preflight` / `polish_audit` 同源、`polish_caption` 默认语言与显式覆盖、非法 section 开关 warning）
 - `node test/rc.mjs` → 44 passed（`.polishrc`：行/块注释与尾逗号可解析、字符串里的 `//`（URL）不被误删、未知键进 ignoredKeys 且不致命、非法阈值只忽略该键并 warning、`passiveLimit>1` 视为占比并 clamp、extend 与 replace 同时给出时 replace 优先并报冲突、四层优先级各覆盖一次且 `sources`/`overridden` 可回答「谁定的」、guard-rules 的 forbidden 与 rc 的 forbidden 合并去重并声明、acronyms.allow/deny 分列、detect 只接受已知白名单布尔、vocabulary 三态 builtin/extended/replaced、向上发现与显式路径越界拒绝、空配置也产出完整形状）
 - `node test/panel2.mjs` → 27 passed（面板增强：引用支撑矩阵渲染带 a11y 标签与键盘可达、缺口行高亮、无数据时给引导而非空白、主张文本被 HTML 转义、按 kind 分组并给出整组否决/保留、数值变化被 `factwarn` 标记且 diff 里数字加底纹、跳过的行自成一组、dry-run 条显示采纳/跳过计数、画像卡显示样本数与置信、90 行分组窗口放宽到 80 而扁平变更仍限 12、`<details>` 标签闭合平衡）
